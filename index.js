@@ -1022,7 +1022,55 @@ function publicPlans(state) {
   }
 
   const items = useAggregator
-    ? aggregated.plans.map((item) => sourceOf(item, 'aggregator'))
+    ? (() => {
+        /**
+         * 聚合站 + 本地快照合并（2.7.10）。
+         *
+         * 聚合站（codingplan.fyi）覆盖 145 条 / 40 家，但它**没有** OpenCode Go
+         * 这类新近才开的套餐 —— 只吃聚合数据的话，plans.js 里新补的条目永远显示不出来。
+         * 所以：聚合条目前面，本地快照里「聚合没有的」补在后面。
+         *
+         * 去重按 (provider, 归一化标题) 比 —— id 体系两边不一致，不能按 id。
+         */
+        const norm = (s) =>
+          String(s || '')
+            .toLowerCase()
+            .replace(/[\s·・\-—_（）()【】[\].,，:：/]/g, '')
+        const localByKey = new Map()
+        for (const item of CODING_PLANS) localByKey.set(norm(item.provider) + '|' + norm(item.title), item)
+        const aggKeys = new Set(aggregated.plans.map((item) => norm(item.provider) + '|' + norm(item.title)))
+        const aggIds = new Set(aggregated.plans.map((item) => String(item.id || '')))
+        /**
+         * 同一条套餐两边都有时（OpenCode Go 就是一例）：**价格用聚合站的，细节用本地的**。
+         * 聚合站给的是「约 7.6B tokens/月」这种估算 + codingplan.fyi 的跳转链接；
+         * 本地快照有官方文档链接、分时倍率、三层限额这些手写细节 —— 让本地盖掉这几项。
+         */
+        const mergeLocal = (aggItem) => {
+          const base = sourceOf(aggItem, 'aggregator')
+          const local = localByKey.get(norm(aggItem.provider) + '|' + norm(aggItem.title))
+          if (!local) return base
+          return {
+            ...base,
+            benefits: Array.isArray(local.benefits) && local.benefits.length > 0 ? local.benefits : base.benefits,
+            quota: local.quota ? local.quota : base.quota,
+            note: local.note ? local.note : base.note,
+            priceNote: local.priceNote ? local.priceNote : base.priceNote,
+            url: local.url || base.url,
+            checkUrl: local.checkUrl || local.url || base.checkUrl,
+            source: local.source || base.source,
+            sourceDate: local.sourceDate || base.sourceDate,
+            origin: 'aggregator+local',
+          }
+        }
+        const localExtras = CODING_PLANS.filter((item) => {
+          if (aggIds.has(String(item.id || ''))) return false
+          return !aggKeys.has(norm(item.provider) + '|' + norm(item.title))
+        })
+        return [
+          ...aggregated.plans.map((item) => mergeLocal(item)),
+          ...localExtras.map((item) => sourceOf(item, 'local')),
+        ]
+      })()
     : CODING_PLANS.map((item) => sourceOf(item, 'snapshot'))
 
   const source = {

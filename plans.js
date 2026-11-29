@@ -18,6 +18,78 @@
 export const PLAN_SNAPSHOT_AT = '2026-11-10'
 
 export const CODING_PLANS = [
+  // ================================================================ 编程工具订阅 · 海外
+  // ---- OpenCode Go（2.7.9 补：官方三个档位，2026-11-29 核对）
+  // 官方口径：三档都拿同一批开放模型，模型单价相同，差在「每月能抵多少用量」；
+  // 5 小时上限 = 月额度的 20%，每周上限 50%（周一 00:00 UTC 重置）。
+  {
+    id: 'opencode-go',
+    title: 'OpenCode Go',
+    provider: 'OpenCode',
+    region: '海外',
+    category: 'coding',
+    currency: 'USD',
+    price: 10,
+    period: 'monthly',
+    priceNote: '个人月付',
+    quota: '跨模型共享额度（同一模型额度越高越划算，如 DeepSeek V4.1 Flash 上限 $100/月）',
+    benefits: [
+      '开放模型统一入口：DeepSeek V4.1 Flash / V4 Pro、Kimi K3、GLM-5.3、Qwen3.8、MiniMax M3 等',
+      '三层限额（官方）：5 小时 = 月额度 20% · 每周 = 50%（周一 00:00 UTC 重置）· 月额度随付费周期重置',
+      '按官方分时倍率扣额度（DeepSeek 工作日 UTC 01-04 / 06-10 为 ×2）',
+      '可用任意客户端（OpenCode / Claude Code / Codex / Hermes / OpenClaw …）',
+    ],
+    url: 'https://opencode.ai/docs/console/go',
+    checkUrl: 'https://opencode.ai/inference/go/v1/models',
+    sourceDate: '2026-11-29',
+    source: 'official',
+    note: '月额度按模型不同；超出可开 Extra Usage 走后付费',
+  },
+  {
+    id: 'opencode-go-plus',
+    title: 'OpenCode Go Plus',
+    provider: 'OpenCode',
+    region: '海外',
+    category: 'coding',
+    currency: 'USD',
+    price: 40,
+    period: 'monthly',
+    priceNote: '个人月付',
+    quota: '同模型额度更高一档（约为 Go 的 4 倍量级）',
+    benefits: [
+      '与 Go 同一批模型、同一套单价',
+      '额度上限整体抬高，适合全天跑 Agent 的重度用法',
+      '三层限额同 Go：5 小时 = 月额度 20% · 每周 = 50%（周一 00:00 UTC 重置）· 月额度随付费周期重置',
+    ],
+    url: 'https://opencode.ai/docs/console/go',
+    checkUrl: 'https://opencode.ai/inference/go/v1/models',
+    sourceDate: '2026-11-29',
+    source: 'official',
+    note: '',
+  },
+  {
+    id: 'opencode-go-teams',
+    title: 'OpenCode Go Teams',
+    provider: 'OpenCode',
+    region: '海外',
+    category: 'coding',
+    currency: 'USD',
+    price: 20,
+    period: 'monthly',
+    priceNote: '每人每月 · 至少 2 席',
+    quota: '每位成员各自独立额度，每个模型比 Go 高 $5/月',
+    benefits: [
+      '成员各算各的额度，互不挤占',
+      '默认开启 Extra Usage（可关）',
+      '三层限额按各自额度算：5 小时 = 20% · 每周 = 50%（周一 00:00 UTC 重置）· 月额度随付费周期重置',
+      '额度用尽可回落到团队 Credits 按量',
+    ],
+    url: 'https://opencode.ai/docs/console/go',
+    checkUrl: 'https://opencode.ai/inference/go/v1/models',
+    sourceDate: '2026-11-29',
+    source: 'official',
+    note: '2 人起订，实际月费 = 人数 × $20',
+  },
   // ================================================================ 通用订阅 · 国内
   // ---- 腾讯云 · 通用 Token Plan
   {

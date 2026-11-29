@@ -724,10 +724,29 @@ window.__ModuleLoader__.load({
 .ac-provider-block { margin-top: 18px; }
 .ac-provider-block:first-child { margin-top: 4px; }
 .ac-provider-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.ac-provider-head { background: none; border: 0; padding: 0; font: inherit; color: inherit;
+  cursor: pointer; text-align: left; width: 100%; }
+.ac-provider-head:hover .ac-provider-name { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-provider-caret { font-size: 10px; line-height: 1; opacity: .55; transform: translateY(-1px); }
 .ac-provider-name { font-size: 13.5px; font-weight: 650; color: var(--dsw-alias-label-primary, inherit); }
 .ac-provider-meta { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
+/* 套餐折叠工具条（2.7.9）：左边说明、右边一个全局按钮，跟套餐列表同一行高度 */
+.ac-plan-foldbar { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: wrap; margin: 2px 0 4px; }
+.ac-plan-foldbar-hint { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
 .ac-plan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
 .ac-dsh { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+/* 接入情况的分段折叠（2.7.10）：标题行是按钮，展开才出卡片 */
+.ac-dsh-sec { display: flex; flex-direction: column; gap: 9px; }
+.ac-dsh-sec-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap;
+  background: none; border: 0; padding: 2px 0; font: inherit; color: inherit;
+  cursor: pointer; text-align: left; width: 100%; }
+.ac-dsh-sec-head:hover .ac-dsh-sec-label { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-dsh-sec-label { font-size: 11px; font-weight: 650; letter-spacing: .05em;
+  color: var(--dsw-alias-label-secondary, #8a8f98); text-transform: none; }
+.ac-dsh-sec-head[data-open] .ac-dsh-sec-label { color: var(--dsw-alias-label-primary, inherit); }
+.ac-dsh-sec-count { font-size: 10.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-dsh-sec-body { display: flex; flex-direction: column; gap: 10px; }
 .ac-route { padding: 13px 15px; border-radius: 10px;
   border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.20));
   background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.06)); }
@@ -1308,6 +1327,11 @@ window.__ModuleLoader__.load({
       const [usageWindow, setUsageWindow] = React.useState('month')
       // 接入栏：要不要把「本机还没配起来」的线路也显示出来（默认收起，2.7.1）
       const [showUnconfigured, setShowUnconfigured] = React.useState(false)
+      // 套餐卡的「按家折叠」（2.7.9）：{ provider: true=展开 }；planFoldAll 只用于全局按钮文案
+      const [planOpen, setPlanOpen] = React.useState({})
+      const [planFoldAll, setPlanFoldAll] = React.useState('closed')
+      // 接入情况的「按计费类型折叠」（2.7.10）：{ sub/fold/token/unknown: true=展开 }
+      const [dshOpen, setDshOpen] = React.useState({})
       // 多账号明细展开的线路 id（2.7.2）：null = 都收着
       const [accountsOpen, setAccountsOpen] = React.useState(null)
       // Go 官方额度全表展开 + 表内检索词（2.7.3）
@@ -2648,6 +2672,34 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'ac-price-empty' }, '没有匹配「' + query.trim() + '」的套餐，换个关键词试试。')
           : null,
 
+        // 套餐卡折叠（2.7.9）：套餐越来越多（光 OpenCode 就三档），整页铺开会太长。
+        // 默认「2 个以上套餐的 provider 收起来」，单点展开；这里给一个全局开关。
+        planData !== null && planGroups.length > 0
+          ? h(
+              'div',
+              { className: 'ac-plan-foldbar' },
+              h(
+                'span',
+                { className: 'ac-plan-foldbar-hint' },
+                '收起状态按「家」记：点「' + (planFoldAll === 'open' ? '全部收起' : '全部展开') + '」一次改掉所有家',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ac-bill-btn',
+                  onClick: () => {
+                    const next = {}
+                    for (const g of planGroups) for (const p of g.providers) next[p.provider] = planFoldAll !== 'open'
+                    setPlanOpen(next)
+                    setPlanFoldAll(planFoldAll === 'open' ? 'closed' : 'open')
+                  },
+                },
+                planFoldAll === 'open' ? '全部收起' : '全部展开',
+              ),
+            )
+          : null,
+
         planGroups.map((group) =>
           h(
             'section',
@@ -2662,23 +2714,36 @@ window.__ModuleLoader__.load({
                 String(group.providers.length) + ' 家 · ' + String(group.total) + ' 个套餐',
               ),
             ),
-            group.providers.map((entry) =>
-              h(
+            group.providers.map((entry) => {
+              // 折叠状态：显式点过就用记下的，没点过默认「套餐多于 2 个就收起」
+              const open = planOpen[entry.provider] === undefined ? entry.plans.length <= 2 : planOpen[entry.provider] === true
+              const prices = entry.plans.map((p) => (p.currency === 'USD' ? p.price * USD_CNY : p.price))
+              const low = Math.min(...prices)
+              const foldLabel = open
+                ? ''
+                : ' · ' + fmtPrice(low, 'CNY') + ' 起'
+              return h(
                 'div',
-                { className: 'ac-provider-block', key: entry.provider },
+                { className: 'ac-provider-block', key: entry.provider, 'data-open': open ? '' : undefined },
                 h(
-                  'div',
-                  { className: 'ac-provider-head' },
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ac-provider-head',
+                    onClick: () => setPlanOpen({ ...planOpen, [entry.provider]: !open }),
+                    title: open ? '收起这一家的套餐' : '展开这一家的套餐',
+                  },
+                  h('span', { className: 'ac-provider-caret' }, open ? '▾' : '▸'),
                   h('span', { className: 'ac-provider-name' }, entry.provider),
                   h(
                     'span',
                     { className: 'ac-provider-meta' },
-                    String(entry.plans.length) + ' 个套餐',
+                    String(entry.plans.length) + ' 个套餐' + foldLabel,
                   ),
                 ),
-                h('div', { className: 'ac-plan-grid' }, entry.plans.map(planCard)),
-              ),
-            ),
+                open ? h('div', { className: 'ac-plan-grid' }, entry.plans.map(planCard)) : null,
+              )
+            }),
           ),
         ),
 
@@ -2751,6 +2816,37 @@ window.__ModuleLoader__.load({
         showUnconfigured || needle !== ''
           ? searchedRoutes
           : searchedRoutes.filter((route) => route.unconfigured !== true)
+      /**
+       * 接入情况按「计费类型」分段折叠（2.7.10）。
+       *
+       * 一个 profile 能挂 90+ 条线路（各家 coding plan / 后付费 / 未配置通道全算），
+       * 全摊开就是几屏滚动。这里按计费口径分成四段，默认只展开「订阅」两类，
+       * 按量那一堆收起（真要看就点一下，或者直接在搜索框里搜）。
+       *
+       * ⚠ 搜索时**强制全展开** —— 用户明确在找东西，搜到了就该看得见。
+       */
+      const dshSections = (() => {
+        const buckets = [
+          { key: 'sub', label: '订阅（消耗套餐额度 · 不折现金）', routes: [] },
+          { key: 'fold', label: '订阅 · 折算（等价金额另算）', routes: [] },
+          { key: 'unknown', label: '未确认（自动判定拿不准）', routes: [] },
+          { key: 'token', label: '按量计费（真花钱）', routes: [] },
+        ]
+        const byKey = new Map(buckets.map((b) => [b.key, b]))
+        for (const route of filteredRoutes) {
+          const bill = route.billing || {}
+          const key =
+            bill.mode === 'credits'
+              ? bill.folded === true
+                ? 'fold'
+                : 'sub'
+              : bill.mode === 'token' || bill.mode === 'estimate'
+                ? 'token'
+                : 'unknown'
+          byKey.get(key).routes.push(route)
+        }
+        return buckets.filter((b) => b.routes.length > 0)
+      })()
       // 多账号（2.7.1）：页面问连接器 /usage 拿的账号列表，按线路 id 索引
       const usageCreditBooks = (data && data.usage && data.usage.creditBalances) || {}
       // Go 官方额度全表（2.7.3）：宿主实时拉官方端点、快照兜底；线路里有的排前面
@@ -4568,7 +4664,62 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        filteredRoutes.length > 0 ? h('div', { className: 'ac-dsh' }, filteredRoutes.map(routeCard)) : null,
+        filteredRoutes.length > 0
+          ? h(
+              'div',
+              { className: 'ac-plan-foldbar' },
+              h(
+                'span',
+                { className: 'ac-plan-foldbar-hint' },
+                '接入情况按计费口径分段：' + dshSections.map((s) => s.label.split('（')[0] + ' ' + s.routes.length).join(' · '),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ac-bill-btn',
+                  onClick: () => {
+                    const anyOpen = dshSections.some((s) => dshOpen[s.key] === true)
+                    const next = {}
+                    for (const s of dshSections) next[s.key] = !anyOpen
+                    setDshOpen(next)
+                  },
+                },
+                dshSections.every((s) => dshOpen[s.key] === true) ? '全部收起' : '全部展开',
+              ),
+            )
+          : null,
+
+        filteredRoutes.length > 0
+          ? h(
+              'div',
+              { className: 'ac-dsh' },
+              dshSections.map((section) => {
+                // 默认全收（2.7.10）：这一栏本来就是诊断用的长列表，先看分段摘要再点开
+                const open = needle !== '' ? true : dshOpen[section.key] === true
+                return h(
+                  'div',
+                  { className: 'ac-dsh-sec', key: section.key },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'ac-dsh-sec-head',
+                      'data-open': open ? '' : undefined,
+                      onClick: () => setDshOpen({ ...dshOpen, [section.key]: !open }),
+                      title: open ? '收起这一段' : '展开这一段',
+                    },
+                    h('span', { className: 'ac-provider-caret' }, open ? '▾' : '▸'),
+                    h('span', { className: 'ac-dsh-sec-label' }, section.label),
+                    h('span', { className: 'ac-dsh-sec-count' }, String(section.routes.length) + ' 条'),
+                  ),
+                  open
+                    ? h('div', { className: 'ac-dsh-sec-body' }, section.routes.map(routeCard))
+                    : null,
+                )
+              }),
+            )
+          : null,
 
         dshApi !== null && dshRoutes.length === 0
           ? h('div', { className: 'ac-price-empty' }, '这台机器上还没接任何模型线路。')

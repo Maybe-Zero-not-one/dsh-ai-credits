@@ -1002,6 +1002,7 @@ const CREDIT_ROUTES = {
  */
 const SUBSCRIPTION_PLAN_HINTS = {
   trae: ['trae-lite', 'trae-pro'],
+  'opencode-go': ['opencode-go', 'opencode-go-plus', 'opencode-go-teams'],
   qoder: ['qoder-lite', 'qoder-pro', 'qoder-pro-plus'],
   'qoder-global': ['qoder-lite', 'qoder-pro', 'qoder-pro-plus'],
   workbuddy: ['workbuddy-pro', 'workbuddy-team'],
