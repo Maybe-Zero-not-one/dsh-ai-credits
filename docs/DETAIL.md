@@ -153,6 +153,40 @@ OpenCode Go 那种：付一笔**基础价**（$10），各家模型各给一笔�
 - payload `opencodeGo` 段：source/at/count/tiers/models 全表；`/list`、`/dsh`、`/refresh` 三个口都带，`/dsh?refresh=1` 强制刷新表。
 - 界面全表在额度池区「查全部模型额度（N）▾」展开，前端本地过滤（goTableQuery state）。
 
+#### 峰时倍率与汇率订正（2.7.9）
+
+**问题**：主人从 OpenCode 导出 30 天账单（`usage-30d.csv`）对账，发现插件算的额度消耗偏小。逐日对比后根因是**官方分时倍率没乘进金额**，其次才是汇率偏高。
+
+**官方倍率原文**（`cost.multipliers`，注意它挂在 `cost` 下、**不是** `cost.text` 里 —— 拿错层级会静默解析成 null）：
+
+```json
+{ "when": { "utc_days": { "in": ["mon","tue","wed","thu","fri"] },
+            "any": [ { "all": [ {"utc_hours":{"gte":"01:00"}}, {"utc_hours":{"lt":"04:00"}} ] },
+                     { "all": [ {"utc_hours":{"gte":"06:00"}}, {"utc_hours":{"lt":"10:00"}} ] } ] },
+  "factor": 2 }
+```
+
+`gemini-4-argon` 是另一种形状：`when.date.gte = 2026-12-01`，从这天起整天 ×2。
+
+**实现**：
+
+- `parseGoMultipliers(list)` → `{factor, utcDays, ranges, fromDate, unknown}`；认不出的形状保留 factor 并标 `unknown`，宁可提示也不静默按 1×。
+- `goPeakRule(modelId)` / `isGoPeakAt(modelId, atMs)`：按**每条调用自己的时间戳**判（星期/时段都用 UTC，官方原文就是 UTC）。
+- `goUsageUSD(modelId, tokens, peakTokens)`：平价部分 + 峰时部分 ×(factor−1)；峰时 token 越界按总量钳，不会重复计费。
+- 聚合侧：`scanFile` 之后的 bucket 多一个 `goPeak` 桶（只对 `opencode-go` 判），行输出带 `goPeakTokens` / `goPeak`；**两处 row builder（token 档 + credits 档）都要带**，只改一处会得到 `peakExtraUSD: 0`。
+- 额度池 payload 新增 `peakFactor / peakNote / flatUSD / peakExtraUSD / peakExtraCNY / peakTokens / peakPct`，界面在折算明细下方单独一行（`.ac-quota-peak`）。
+
+**实测对照**（11-13~11-28，官方 $22.2877）：
+
+| 口径 | 金额 | 与官方差 |
+| --- | --- | --- |
+| 平价（2.7.8 及以前） | $18.9283 | **−15.1%** |
+| 含峰时倍率（2.7.9） | $21.8488 | **−2.0%** |
+
+token 总量两侧差 0.12%（日志 1,225,642,277 vs 官方 1,224,118,509）→ **调用统计本身没问题**，错在计价。剩下的 2% 是 `cache_write` token（官方对部分模型计费，本插件还没建模）。
+
+**汇率**：`USD_TO_CNY` 原来是 7.2，实盘（2026-11-29）约 6.66 —— 把美元金额高估了 8%。已改为 6.66（`client.js` 的兜底常数 `USD_CNY` 同步）。这是个快照常数，隔段时间要核一次：ECB `api.frankfurter.app/latest?from=USD&to=CNY` 或 `open.er-api.com/v6/latest/USD`。
+
 ### 多账号逐账号订阅状态（2.7.2，2.7.3 强化）
 
 连接器 `/usage` 的 **`pool.accounts[]`** 带 `member`（是否会员）、`credits`、`planExpiresAtMs`、`current`、`checkedInToday`；`pool.memberAccountIds` / `effectiveMemberAccountIds` 兜底。`readAccounts()` 按 accountId 关联，会员判定优先 `pool.member`，退回落名单，两样都没有 → `null`（界面标「订阅未知」，不瞎猜）。
@@ -161,7 +195,7 @@ OpenCode Go 那种：付一笔**基础价**（$10），各家模型各给一笔�
 
 ### 国内官方档位 `cn-tiers.js`（2.7.4）
 
-plans.js 的 Qoder / WorkBuddy 条目是**国际版 USD 价**，国内账号拿它折 ¥7.2 当参考是错的。`cn-tiers.js` 只收国内官方口径（CNY，2026-11-27 核对）：Qoder CN（0/59/169/559）、TRAE（0/49/99/239/699）、WorkBuddy（0/99/199/999）、码道（0/98/198/498），每档带官方名称、促销价与说明、每月积分。
+plans.js 的 Qoder / WorkBuddy 条目是**国际版 USD 价**，国内账号拿它折汇率当参考是错的（当年按 ¥7.2，实盘约 ¥6.66）。`cn-tiers.js` 只收国内官方口径（CNY，2026-11-27 核对）：Qoder CN（0/59/169/559）、TRAE（0/49/99/239/699）、WorkBuddy（0/99/199/999）、码道（0/98/198/498），每档带官方名称、促销价与说明、每月积分。
 
 - **`planTier`** 字段：只认表里存在的档位 id（`cnTierById` 校验），全链路贯通（normalize / save / reconcile / POST / 自动清空）。
 - **参考价优先级**：官方档位（`refSource='tier'`，单点国内价）> 实付÷月数（paid）> 手填（manual）> plans.js（plan）。⚠ 前端 refSource 分支**三处**都要接新档（坑 #20）。
@@ -179,7 +213,7 @@ plans.js 的 Qoder / WorkBuddy 条目是**国际版 USD 价**，国内账号拿�
 
 - **`PLAN_TYPES` 顺序即下拉顺序**：`agent-plan → coding-plan → token-plan → quota-pool → token-pack → other`（「未指定」是前端单独加的第一项）。改顺序要同步 `test-subscription.mjs` 的枚举断言。
 - **`gifts`**：`[{ kind: 'credit'|'points'|'tokens', amount>0, unit, note≤80, at }]`，最多 60 条。赠金 unit ∈ CNY/USD（缺省 CNY），积分 unit ∈ raw（分），token unit ∈ raw/K/M/B（缺省 raw）。`normalizeGifts`（usage.js）与 index.js 的镜像归一**必须同步改**。POST /billing **整表替换**：前端加/删一条都发全量数组。
-- **`giftTotals(gifts)`**（usage.js 导出 + describeBilling 贯通）：赠金折 CNY（USD×7.2）、积分直接加、token 折「个」（K=1e3/M=1e6/B=1e9），返回 `{creditCNY, pointsRaw, tokensRaw, creditCount, pointsCount, tokenCount, count}`。
+- **`giftTotals(gifts)`**（usage.js 导出 + describeBilling 贯通）：赠金折 CNY（USD×6.66，2.7.9 由 7.2 订正）、积分直接加、token 折「个」（K=1e3/M=1e6/B=1e9），返回 `{creditCNY, pointsRaw, tokensRaw, creditCount, pointsCount, tokenCount, count}`。
 - **只记账不参与折算**：gifts 不进 effectiveMonthlyCNY / subscriptionWorth，也不影响 resettable。
 - **2.7.7 全渠道**：`giftsRow` 从 subscriptionRow 里挪到 **routeCard 作用域**（所有渠道都渲染，bill 非 null 即可）。⚠ 挪动时注意作用域：giftsRow 引用的 `setEntry`/`giftDraft` 都在 routeCard/CreditsPage 层，放在 subscriptionRow 内部会让非订阅渠道渲染时 `giftsRow is not defined` 整页消失（坑 #1 同款）。
 

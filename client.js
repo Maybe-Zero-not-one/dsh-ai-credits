@@ -27,6 +27,13 @@ window.__ModuleLoader__.load({
     const MODEL_CHIP_LIMIT = 8
 
     /**
+     * 美元 → 人民币的兜底汇率（2.7.9 订正：原来 7.2 高估了 8%）。
+     * 宿主 payload 里带 worthMeta.usdToCny 时以它为准，这里只在拿不到时兜底；
+     * 跟 usage.js 的 USD_TO_CNY 保持同一个值。
+     */
+    const USD_CNY = 6.66
+
+    /**
      * 订阅制线路的积分消耗与余额。
      *
      * 这些连接器各自开了 `/plugins/dsh-connect-xxx/usage`，里面有官方口径的积分账：
@@ -310,7 +317,7 @@ window.__ModuleLoader__.load({
       const SCALE = { raw: 1, K: 1e3, M: 1e6, B: 1e9 }
       for (const g of gifts) {
         if (!g || typeof g.amount !== 'number') continue
-        if (g.kind === 'credit') { creditCNY += g.unit === 'USD' ? g.amount * 7.2 : g.amount; creditCount += 1 }
+        if (g.kind === 'credit') { creditCNY += g.unit === 'USD' ? g.amount * USD_CNY : g.amount; creditCount += 1 }
         else if (g.kind === 'points') { pointsRaw += g.amount; pointsCount += 1 }
         else if (g.kind === 'tokens') { tokensRaw += g.amount * (SCALE[g.unit] || 1); tokenCount += 1 }
       }
@@ -946,6 +953,9 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-warn-primary, #c08a2e);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c08a2e) 40%, transparent); }
 .ac-quota-note { margin-top: 5px; font-size: 10px; line-height: 1.6; color: var(--dsw-alias-label-secondary, #8a8f98); }
+/* 峰时倍率（2.7.9）：官方按时段 ×N 计，单列一行方便核对 */
+.ac-quota-peak { margin-top: 4px; font-size: 10px; line-height: 1.6;
+  color: var(--dsw-alias-state-warn-primary, #c08a2e); }
 /* 赠金 / 免费 token 记账（2.7.6） */
 .ac-gifts { margin-top: 7px; padding-top: 7px;
   border-top: 1px dashed color-mix(in srgb, var(--dsw-alias-state-ok-primary, #3aa76d) 35%, transparent); }
@@ -2825,7 +2835,7 @@ window.__ModuleLoader__.load({
             monthlyCNY: typeof e.monthlyCNY === 'number' ? e.monthlyCNY : null,
             effectiveMonthlyCNY:
               paidTotal !== null
-                ? Number(((e.paidCurrency === 'USD' ? paidTotal * 7.2 : paidTotal) / (term || 1)).toFixed(4))
+                ? Number(((e.paidCurrency === 'USD' ? paidTotal * USD_CNY : paidTotal) / (term || 1)).toFixed(4))
                 : typeof e.monthlyCNY === 'number' ? e.monthlyCNY : null,
             planTier: e.planTier || null,
             autoRenew: typeof e.autoRenew === 'boolean' ? e.autoRenew : null,
@@ -3405,6 +3415,20 @@ window.__ModuleLoader__.load({
                       h('b', null, fmtPrice(calc.usedCNY, 'CNY')),
                       ' / 基础价 ' + fmtPrice(calc.baseCNY, 'CNY') + ' · 已用 ' + String(calc.usedPct) + '% · 还剩 ' + fmtPrice(calc.leftCNY, 'CNY'),
                     ),
+                    // 峰时倍率（2.7.9）：官方对部分模型按时段 ×N 计费，这部分钱单列出来给人核对
+                    calc.peakFactor !== null && calc.peakFactor !== undefined && calc.peakExtraUSD > 0
+                      ? h(
+                          'div',
+                          {
+                            className: 'ac-quota-peak',
+                            title: calc.peakNote || '',
+                          },
+                          '峰时 ×' + String(calc.peakFactor) + ' 已计入：峰时 token 占 ' + String(calc.peakPct) + '%',
+                          ' · 多算 ' + fmtPrice(calc.peakExtraUSD, calc.baseCurrency) + '（' + fmtPrice(calc.peakExtraCNY, 'CNY') + '）',
+                          ' · 平价部分 ' + fmtPrice(calc.flatUSD, calc.baseCurrency),
+                          calc.peakNote ? ' · ' + String(calc.peakNote).slice(0, 90) : '',
+                        )
+                      : null,
                     ...calc.rows.map((row) =>
                       h(
                         'div',
@@ -3427,7 +3451,7 @@ window.__ModuleLoader__.load({
                       calc.priceSource === 'opencode-official'
                         ? '「用掉多少额度」按 OpenCode 官方单价折算（快照 ' +
                           (calc.goSnapshotAt || '') +
-                          '）。官方口径：用掉的美元 ÷ 该模型月度额度 = 吃掉额度池的百分比。时间窗跟着上面「今天 / 7 天 / 30 天」走。'
+                          '），峰时段按官方倍率（如工作日 ×2）额外计入。官方口径：用掉的美元 ÷ 该模型月度额度 = 吃掉额度池的百分比。时间窗跟着上面「今天 / 7 天 / 30 天」走。'
                         : '「用掉多少额度」拿按官方价折出的金额当近似（这家没给按模型的额度扣减明细），所以是估算值；时间窗跟着上面「今天 / 7 天 / 30 天」走。',
                     ),
                   )
@@ -4117,7 +4141,7 @@ window.__ModuleLoader__.load({
                   'span',
                   { className: 'ac-bill-worth', key: 'v' },
                   '等价 ',
-                  h('b', null, fmtPrice(worth.costCNY + worth.costUSD * (worthMeta ? worthMeta.usdToCny : 7.2), 'CNY')),
+                  h('b', null, fmtPrice(worth.costCNY + worth.costUSD * (worthMeta ? worthMeta.usdToCny : USD_CNY), 'CNY')),
                   ' · 折合月 ',
                   h('b', null, fmtPrice(weekly === null ? 0 : weekly, 'CNY')),
                 ),
@@ -5347,7 +5371,7 @@ window.__ModuleLoader__.load({
                       'b',
                       null,
                       fmtPrice(
-                        routeWorth.costCNY + routeWorth.costUSD * (worthMeta ? worthMeta.usdToCny : 7.2),
+                        routeWorth.costCNY + routeWorth.costUSD * (worthMeta ? worthMeta.usdToCny : USD_CNY),
                         'CNY',
                       ),
                     ),

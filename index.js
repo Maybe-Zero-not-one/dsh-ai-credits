@@ -65,7 +65,9 @@ function normalizeBillingEntry(value) {
   const mode = BILLING_MODES.includes(value.mode) ? value.mode : null
   const estimate = value.estimate === true
   const posNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
-  const monthlyCNY = posNum(value.monthlyCNY)
+  /** 金额类允许 0（2.7.10）：0 是「免费/赠品/不付钱」这个真实值，不能当空值删 —— 坑 #42 */
+  const nonNegNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
+  const monthlyCNY = nonNegNum(value.monthlyCNY)
   const planType = BILLING_PLAN_TYPES.includes(value.planType) ? value.planType : null
   let subscribedAt = null
   if (typeof value.subscribedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.subscribedAt.trim())) {
@@ -80,9 +82,9 @@ function normalizeBillingEntry(value) {
     if (t >= 1 && t <= 120) termMonths = t
   }
   const currencyOf = (v) => (v === 'USD' || v === 'CNY' ? v : null)
-  const paidTotal = posNum(value.paidTotal)
+  const paidTotal = nonNegNum(value.paidTotal)
   const paidCurrency = paidTotal === null ? null : currencyOf(value.paidCurrency) || 'CNY'
-  const basePrice = posNum(value.basePrice)
+  const basePrice = nonNegNum(value.basePrice)
   const baseCurrency = basePrice === null ? null : currencyOf(value.baseCurrency) || 'USD'
   let quotaPools = null
   if (Array.isArray(value.quotaPools)) {
@@ -1759,8 +1761,9 @@ export function apply(ctx, config) {
         const monthlyCNY = parsed.monthlyCNY
         if (monthlyCNY !== undefined && monthlyCNY !== null) {
           const asNumber = typeof monthlyCNY === 'number' ? monthlyCNY : Number(monthlyCNY)
-          if (!Number.isFinite(asNumber) || asNumber <= 0) {
-            sendJson(res, 400, { ok: false, error: 'monthlyCNY 要么是正数，要么是 null' })
+          // 2.7.10：允许 0 —— 「免费/赠品」是真实值，别逼人事先编个正数
+          if (!Number.isFinite(asNumber) || asNumber < 0) {
+            sendJson(res, 400, { ok: false, error: 'monthlyCNY 要么是 ≥0 的数，要么是 null' })
             return
           }
         }
@@ -1798,8 +1801,8 @@ export function apply(ctx, config) {
         const paidTotal = parsed.paidTotal
         if (paidTotal !== undefined && paidTotal !== null) {
           const v = Number(paidTotal)
-          if (!Number.isFinite(v) || v <= 0) {
-            sendJson(res, 400, { ok: false, error: 'paidTotal 要正数，或 null' })
+          if (!Number.isFinite(v) || v < 0) {
+            sendJson(res, 400, { ok: false, error: 'paidTotal 要 ≥0 的数，或 null' })
             return
           }
         }
@@ -1812,8 +1815,8 @@ export function apply(ctx, config) {
         const basePrice = parsed.basePrice
         if (basePrice !== undefined && basePrice !== null) {
           const v = Number(basePrice)
-          if (!Number.isFinite(v) || v <= 0) {
-            sendJson(res, 400, { ok: false, error: 'basePrice 要正数，或 null' })
+          if (!Number.isFinite(v) || v < 0) {
+            sendJson(res, 400, { ok: false, error: 'basePrice 要 ≥0 的数，或 null' })
             return
           }
         }

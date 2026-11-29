@@ -25,7 +25,7 @@ import { promisify } from 'node:util'
 
 import { PRICE_PROVIDERS } from './prices.js'
 import { PROVIDER_KEY_MAP } from './official-usage.js'
-import { goUsageUSD, goModelLimit, buildGoPool, OPENCODE_GO_SNAPSHOT_AT } from './opencode-go.js'
+import { goUsageUSD, goModelLimit, buildGoPool, OPENCODE_GO_SNAPSHOT_AT, isGoPeakAt, goPeakRule, goPeakNote } from './opencode-go.js'
 import { cnTiersOf, cnTierById, billingClassOfTerm, CN_TIERS_SNAPSHOT_AT } from './cn-tiers.js'
 import { CODING_PLANS, PLAN_SNAPSHOT_AT } from './plans.js'
 import { MEDIA_PRICE_SNAPSHOT_AT, imageUnitPrice, videoCost, shortProvider } from './media-prices.js'
@@ -1016,11 +1016,16 @@ const SUBSCRIPTION_PLAN_HINTS = {
 /**
  * 美元套餐折人民币的参考汇率。
  *
- * 只在「参考月费」这一处用 —— 等价金额自己的币种不动。写死一个近似值而不是
- * 走实时汇率：这不是账，是拿来做「值不值」的判断，差几个点不影响结论，
- * 界面上也会把「按 $1≈¥X 折」写出来。
+ * 只在「参考月费 / 赠送汇总 / 额度池基础价」这些地方用 —— 等价金额自己的币种不动。
+ * 写死一个近似值而不是走实时汇率：这不是账，是拿来做「值不值」的判断，
+ * 差几个点不影响结论，界面上也会把「按 $1≈¥X 折」写出来。
+ *
+ * ⚠ 2.7.9 订正：原来是 7.2（早期拍的值），实测 2026-11-29 实盘 6.65~6.67
+ *   （ECB 11-27 6.6544 / er-api 11-28 6.6709）—— 7.2 把美元金额高估了 8%。
+ *   现在改成 6.66。这是个**快照常数**，隔一段时间要核一次；
+ *   改这一处即可，前端 client.js 的兜底常数 USD_CNY 跟着改。
  */
-const USD_TO_CNY = 7.2
+const USD_TO_CNY = 6.66
 
 /**
  * 这条订阅线路的参考月费（人民币）。
@@ -1397,7 +1402,9 @@ function normalizeOverrideEntry(value) {
   const mode = BILLING_MODES.includes(value.mode) ? value.mode : null
   const estimate = value.estimate === true
   const posNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
-  const monthlyCNY = posNum(value.monthlyCNY)
+  /** 金额类允许 0（2.7.10）：0 = 免费/赠品，是真实值，别当空值（与 index.js 镜像） */
+  const nonNegNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
+  const monthlyCNY = nonNegNum(value.monthlyCNY)
   // 订阅形式：只认枚举里的值，其余当没填
   const planType = PLAN_TYPES.includes(value.planType) ? value.planType : null
   // 订阅时间：'YYYY-MM-DD' 字符串，归一成它；解析不出就丢
@@ -1418,11 +1425,11 @@ function normalizeOverrideEntry(value) {
     if (t >= 1 && t <= 120) termMonths = t
   }
   // 本次实付总额 + 币种：年付 120 就是 120，不是每月 120
-  const paidTotal = posNum(value.paidTotal)
+  const paidTotal = nonNegNum(value.paidTotal)
   const currencyOf = (v) => (v === 'USD' || v === 'CNY' ? v : null)
   const paidCurrency = paidTotal === null ? null : currencyOf(value.paidCurrency) || 'CNY'
   // 额度池订阅（quota-pool）：基础价 + 每个模型各给多少额度
-  const basePrice = posNum(value.basePrice)
+  const basePrice = nonNegNum(value.basePrice)
   const baseCurrency = basePrice === null ? null : currencyOf(value.baseCurrency) || 'USD'
   let quotaPools = null
   if (Array.isArray(value.quotaPools)) {
@@ -2046,6 +2053,8 @@ export async function collectUsage(ctx, options) {
           total: 0,
           peak: { input: 0, output: 0, cacheRead: 0 },
           offPeak: { input: 0, output: 0, cacheRead: 0 },
+          // OpenCode Go 的分时倍率桶（2.7.9）—— 跟原厂分时价是两套口径，单独记
+          goPeak: { input: 0, output: 0, cacheRead: 0 },
         }
         sources.set(key, bucket)
       }
@@ -2060,6 +2069,18 @@ export async function collectUsage(ctx, options) {
       side.input += row.input
       side.output += row.output
       side.cacheRead += row.cacheRead
+
+      /**
+       * OpenCode Go 的分时倍率（2.7.9）：官方 `cost.multipliers` 是
+       * 「UTC 周一~五 01:00–04:00 / 06:00–10:00 ×2」这种**自家**规则，
+       * 跟 DeepSeek 原厂峰谷价完全无关，所以单独判一遍、单独记一桶。
+       * 只给这条线路记，别的线路不白跑这个判断。
+       */
+      if (bucket.provider === 'opencode-go' && isGoPeakAt(row.model, row.at)) {
+        bucket.goPeak.input += row.input
+        bucket.goPeak.output += row.output
+        bucket.goPeak.cacheRead += row.cacheRead
+      }
     }
   }
 
@@ -2370,6 +2391,13 @@ export async function collectUsage(ctx, options) {
           pricingUrl: null,
           priceDate: null,
           alias: null,
+          // OpenCode Go 峰时倍率（2.7.9）—— 订阅线路也得带上，额度池才算得准
+          goPeakTokens: bucket.goPeak.input + bucket.goPeak.output + bucket.goPeak.cacheRead,
+          goPeak: {
+            inputTokens: bucket.goPeak.input,
+            outputTokens: bucket.goPeak.output,
+            cacheReadTokens: bucket.goPeak.cacheRead,
+          },
         }
       }
 
@@ -2407,6 +2435,8 @@ export async function collectUsage(ctx, options) {
       }
       const peakTokens = bucket.peak.input + bucket.peak.output + bucket.peak.cacheRead
       const offPeakTokens = bucket.offPeak.input + bucket.offPeak.output + bucket.offPeak.cacheRead
+      // OpenCode Go 自己的峰时桶（2.7.9），跟上面原厂峰谷是两回事
+      const goPeakTokens = bucket.goPeak.input + bucket.goPeak.output + bucket.goPeak.cacheRead
 
       return {
         provider: bucket.provider,
@@ -2448,6 +2478,13 @@ export async function collectUsage(ctx, options) {
         priceCacheReadOffPeak: price && price.offPeak ? Number(price.offPeak.cacheRead.toFixed(4)) : null,
         peakTokens,
         offPeakTokens,
+        // OpenCode Go 峰时倍率（2.7.9）：落在官方倍率时段的 token，及它们额外的钱
+        goPeakTokens,
+        goPeak: {
+          inputTokens: bucket.goPeak.input,
+          outputTokens: bucket.goPeak.output,
+          cacheReadTokens: bucket.goPeak.cacheRead,
+        },
         costPeak: costPeak === null ? null : Number(costPeak.toFixed(4)),
         costOffPeak: costOffPeak === null ? null : Number(costOffPeak.toFixed(4)),
       }
@@ -2515,6 +2552,9 @@ export async function collectUsage(ctx, options) {
       pricingUrl: row.worth.pricingUrl,
       priceDate: row.worth.priceDate,
       alias: row.worth.alias,
+      // OpenCode Go 峰时倍率（2.7.9）：额度池折算要用它补那部分钱
+      goPeakTokens: row.goPeakTokens,
+      goPeak: row.goPeak,
     })
   }
 
@@ -2539,6 +2579,7 @@ export async function collectUsage(ctx, options) {
        *   1. opencode-go：用**这家自己的官方单价**（opencode-go.js 快照，来自公开
        *      models 端点）把 token 折成美元。官方文档明确「$1.5 用量 / $15 额度 = 10%」，
        *      拿原厂价（DeepSeek / 月之暗面）去折会算错 —— 这是 2.7.2 修掉的偏差。
+       *      2.7.9 起峰时段那部分再乘官方倍率（×2），见 goUsageUSD 的 peakTokens。
        *   2. 其他家：没有官方单价表，退回按原厂价折出的金额当近似，标 estimated。
        */
       const poolCfg = billing.quotaPool(agg.provider)
@@ -2547,15 +2588,40 @@ export async function collectUsage(ctx, options) {
         const useGoPrices = agg.provider === 'opencode-go'
         const usedByModel = {}
         let goPriced = 0
+        // 峰时倍率累计（2.7.9）：平价的多少、峰时补了多少、倍率多少
+        let goFlatUSD = 0
+        let goPeakExtraUSD = 0
+        let goPeakTokens = 0
+        let goPeakFactors = new Set()
+        let goPeakNotes = new Set()
         for (const m of agg.modelRows) {
           let usd = null
           if (useGoPrices) {
-            usd = goUsageUSD(m.model, {
+            const totals = {
               inputTokens: m.inputTokens,
               outputTokens: m.outputTokens,
               cacheReadTokens: m.cacheReadTokens,
-            })
-            if (usd !== null) goPriced += 1
+            }
+            const flat = goUsageUSD(m.model, totals)
+            // 峰时那部分额外乘倍率 —— 跟平价分开算，界面能摊开给人核对
+            const withPeak = goUsageUSD(m.model, totals, m.goPeak)
+            if (flat !== null) {
+              goPriced += 1
+              goFlatUSD += flat
+              if (withPeak !== null) {
+                goPeakExtraUSD += Math.max(0, withPeak - flat)
+                usd = withPeak
+              } else {
+                usd = flat
+              }
+              const rule = goPeakRule(m.model)
+              if (rule !== null && m.goPeakTokens > 0) {
+                goPeakTokens += m.goPeakTokens
+                goPeakFactors.add(rule.factor)
+                const note = goPeakNote(rule)
+                if (note !== null) goPeakNotes.add(note)
+              }
+            }
           }
           if (usd === null) usd = m.currency === 'USD' ? m.cost : m.cost / USD_TO_CNY
           usedByModel[m.model] = (usedByModel[m.model] || 0) + usd
@@ -2569,6 +2635,14 @@ export async function collectUsage(ctx, options) {
             priceSource: useGoPrices && goPriced > 0 ? 'opencode-official' : 'vendor-estimate',
             goSnapshotAt: useGoPrices ? OPENCODE_GO_SNAPSHOT_AT : null,
             windowDays: windowMeta.days,
+            // 峰时倍率的账（2.7.9）：平价金额 / 峰时补的钱 / 峰时 token 占比 / 倍率与规则原文
+            peakFactor: goPeakFactors.size === 1 ? [...goPeakFactors][0] : goPeakFactors.size > 1 ? Math.max(...goPeakFactors) : null,
+            peakNote: goPeakNotes.size > 0 ? [...goPeakNotes].join('；') : null,
+            flatUSD: useGoPrices ? Number(goFlatUSD.toFixed(4)) : null,
+            peakExtraUSD: useGoPrices ? Number(goPeakExtraUSD.toFixed(4)) : null,
+            peakExtraCNY: useGoPrices ? Number((goPeakExtraUSD * USD_TO_CNY).toFixed(4)) : null,
+            peakTokens: goPeakTokens,
+            peakPct: agg.totalTokens > 0 && goPeakTokens > 0 ? Number(((goPeakTokens / agg.totalTokens) * 100).toFixed(1)) : null,
           }
         }
       }
