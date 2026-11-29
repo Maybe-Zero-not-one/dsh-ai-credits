@@ -1,65 +1,255 @@
 {
- "format": 1,
- "title": {
-  "en": "AI Credits Bridge",
-  "zh": "赛博鸡蛋领取处 · 自建索引"
- },
- "description": {
-  "en": "Single-entry mirror of the awesome-dsh-plugin catalog, used to verify this plugin before the nightly catalog publish catches up.",
-  "zh": "从 awesome-dsh-plugin 目录抽出的单条目镜像，用于在官方 nightly 索引发布前验证本插件。"
- },
- "metadata": {
-  "categories": {
-   "usage": {
-    "title": {
-     "en": "Usage & Billing",
-     "zh": "用量与计费"
-    }
-   }
+  "format": 1,
+  "title": {
+    "en": "AI Credits Bridge",
+    "zh": "赛博鸡蛋领取处 · 自建索引"
   },
-  "labels": {},
-  "sortKeys": {}
- },
- "plugins": [
-  {
-   "name": "dsh-ai-credits",
-   "title": "Maybe-Zero-not-one/dsh-ai-credits",
-   "description": {
-    "en": "One page for AI cost tracking: where to claim free credits (each entry link probed daily, plus a web-search pass for new offers), an API price table covering…",
-    "zh": "把 AI 花费相关的东西放在一页：能领免费额度/积分的地方（入口每天真请求一遍，再联网搜一轮新活动）、18 家厂商的 API 价目表、订阅档位（通用 token plan 与编程工具订阅分列）、这台机器接了哪几家线路且密钥配没配，以及用量页——按模型把本地会话日志按峰谷分时价与缓存命中价折算成金额，fork…"
-   },
-   "homepage": "https://awesome-dsh-plugin.com/p/Maybe-Zero-not-one/dsh-ai-credits/",
-   "repository": {
-    "url": "https://github.com/Maybe-Zero-not-one/dsh-ai-credits"
-   },
-   "metadata": {
-    "category": "usage",
-    "keywords": [],
-    "labels": [],
+  "description": {
+    "en": "Single-entry mirror of the awesome-dsh-plugin catalog, used to verify this plugin before the nightly catalog publish catches up.",
+    "zh": "从 awesome-dsh-plugin 目录抽出的单条目镜像，用于在官方 nightly 索引发布前验证本插件。"
+  },
+  "metadata": {
+    "categories": {
+      "usage": {
+        "title": {
+          "en": "Usage & Billing",
+          "zh": "用量与计费"
+        }
+      }
+    },
+    "labels": {},
     "sortKeys": {}
-   },
-   "versions": [
-    { "version": "2.7.8", "publishTimestamp": 1795786123, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.7", "publishTimestamp": 1795787218, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.6", "publishTimestamp": 1795787241, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.5", "publishTimestamp": 1795787232, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.4", "publishTimestamp": 1795787288, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.3", "publishTimestamp": 1795787191, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.7.2", "publishTimestamp": 1795787214, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.5", "publishTimestamp": 1795612624, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.4", "publishTimestamp": 1795612219, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.3", "publishTimestamp": 1795610865, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.2", "publishTimestamp": 1795609515, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.1", "publishTimestamp": 1795595959, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.6.0", "publishTimestamp": 1795549683, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.5.0", "publishTimestamp": 1795440918, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.9", "publishTimestamp": 1795371622, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.8", "publishTimestamp": 1795368381, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.7", "publishTimestamp": 1795353529, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.6", "publishTimestamp": 1795327656, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.2", "publishTimestamp": 1795112548, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } },
-    { "version": "2.4.1", "publishTimestamp": 1795109764, "source": { "type": "npm" }, "engines": { "dsh": ">=0.2.2-rc.1" } }
-   ]
-  }
- ]
+  },
+  "plugins": [
+    {
+      "name": "dsh-ai-credits",
+      "title": "Maybe-Zero-not-one/dsh-ai-credits",
+      "description": {
+        "en": "One page for AI cost tracking: where to claim free credits (each entry link probed daily, plus a web-search pass for new offers), an API price table covering…",
+        "zh": "把 AI 花费相关的东西放在一页：能领免费额度/积分的地方（入口每天真请求一遍，再联网搜一轮新活动）、18 家厂商的 API 价目表、订阅档位（通用 token plan 与编程工具订阅分列）、这台机器接了哪几家线路且密钥配没配，以及用量页——按模型把本地会话日志按峰谷分时价与缓存命中价折算成金额，fork…"
+      },
+      "homepage": "https://awesome-dsh-plugin.com/p/Maybe-Zero-not-one/dsh-ai-credits/",
+      "repository": {
+        "url": "https://github.com/Maybe-Zero-not-one/dsh-ai-credits"
+      },
+      "metadata": {
+        "category": "usage",
+        "keywords": [],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "2.7.9",
+          "publishTimestamp": 1795919053,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.8",
+          "publishTimestamp": 1795786123,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.7",
+          "publishTimestamp": 1795787218,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.6",
+          "publishTimestamp": 1795787241,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.5",
+          "publishTimestamp": 1795787232,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.4",
+          "publishTimestamp": 1795787288,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.3",
+          "publishTimestamp": 1795787191,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.2",
+          "publishTimestamp": 1795787214,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.5",
+          "publishTimestamp": 1795612624,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.4",
+          "publishTimestamp": 1795612219,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.3",
+          "publishTimestamp": 1795610865,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.2",
+          "publishTimestamp": 1795609515,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.1",
+          "publishTimestamp": 1795595959,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.6.0",
+          "publishTimestamp": 1795549683,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.5.0",
+          "publishTimestamp": 1795440918,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.9",
+          "publishTimestamp": 1795371622,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.8",
+          "publishTimestamp": 1795368381,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.7",
+          "publishTimestamp": 1795353529,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.6",
+          "publishTimestamp": 1795327656,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.2",
+          "publishTimestamp": 1795112548,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.4.1",
+          "publishTimestamp": 1795109764,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        }
+      ]
+    }
+  ]
 }
