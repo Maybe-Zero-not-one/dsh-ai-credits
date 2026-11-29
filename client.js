@@ -5675,6 +5675,14 @@ window.__ModuleLoader__.load({
               spendCard('云端生视频', fmtMoney(t.videoCNY, 'CNY'), '', String(t.videos) + ' 条（估算）' + (t.unpricedVideos > 0 ? ' · ' + t.unpricedVideos + ' 条没标价' : '')),
               spendCard('出图+生视频合计', fmtMoney(t.totalCNY, 'CNY'), '', t.totalUSD > 0 ? '≈ $' + t.totalUSD.toFixed(2) : '按量真花钱 · ' + (usage.windowLabel || ''), true),
               t.deduped > 0 ? spendCard('已去重', String(t.deduped), ' 条', '会话日志与面板账本的重复记录') : null,
+              (t.abortedImages || 0) + (t.abortedNoFile || 0) + (t.timeoutImages || 0) > 0
+                ? spendCard(
+                    '面板取消 / 超时',
+                    String((t.abortedImages || 0) + (t.abortedNoFile || 0) + (t.timeoutImages || 0)),
+                    ' 次',
+                    '取消 ' + ((t.abortedImages || 0) + (t.abortedNoFile || 0)) + ' 次（已出图的计进上面张数与金额）· 超时 ' + (t.timeoutImages || 0) + ' 次',
+                  )
+                : null,
             ),
             models.length > 0
               ? h('div', { className: 'ac-usage', style: { marginTop: '12px' } }, models.map(mediaRow))

@@ -36,7 +36,12 @@ export async function findCloudMediaDirs(home) {
   const dirs = []
   const push = (d) => {
     const s = String(d || '').trim().replace(/\\/g, '\\')
-    if (s !== '' && !dirs.includes(s)) dirs.push(s)
+    if (s === '' || dirs.includes(s)) return
+    dirs.push(s)
+    // 2.7.10：cloud-media 的日志实际可能落在 `<…>\media\video`
+    // （配置里 videoDir 写的是 `<…>\generate\video`，两边都扫，谁有内容谁说话）
+    const alt = s.replace(/[\\/]generate[\\/]/, (m) => m.replace('generate', 'media'))
+    if (alt !== s && !dirs.includes(alt)) dirs.push(alt)
   }
 
   // a. 面板改过的存储路径
@@ -67,6 +72,16 @@ export async function findCloudMediaDirs(home) {
 
 const UI_IMAGE_RE = /^\[([^\]]+)\]\s*(?:云端生图|生图)\s*→\s*成功\s*·\s*([^·]+?)\s*·\s*([\d.]+)s\s*·\s*(.+?)\s*$/
 const UI_VIDEO_RE = /^\[([^\]]+)\]\s*建视频任务\s*→\s*([0-9a-f]{6,})\s*·\s*([^·]+?)\s*·\s*([^·]*?)\s*·\s*([\d.]+)s/
+/**
+ * 面板的「取消 / 超时」行（2.7.10，cloud-media 2026-11-29 交付）。
+ *
+ *   [ISO] 生图 → 取消 · doubao-seedream-5-0-flash-260915 · 9.8s · cloud-….jpg
+ *   [ISO] 生图 → 超时 · test-model · 5s · 无
+ *
+ * 取消的那张**图是真的存在、钱也真的花了**（引擎跑完落了盘才被中断），
+ * 所以带 `cloud-` 文件名的取消行按「已出图」计入金额；超时行只计数、不折钱。
+ */
+const UI_ABORT_RE = /^\[([^\]]+)\]\s*(?:云端生图|生图)\s*→\s*(取消|超时)\s*·\s*([^·]+?)\s*·\s*([\d.]+)s\s*·\s*(.+?)\s*$/
 
 /**
  * 读面板侧账本。返回的 images / videos 都带 `file`（产物文件名）供跨来源去重。
@@ -75,6 +90,7 @@ const UI_VIDEO_RE = /^\[([^\]]+)\]\s*建视频任务\s*→\s*([0-9a-f]{6,})\s*·
 export async function readCloudMediaLedger(home) {
   const images = []
   const videos = []
+  const aborts = []
   const dirsFound = []
   for (const dir of await findCloudMediaDirs(home)) {
     let sawSomething = false
@@ -102,6 +118,21 @@ export async function readCloudMediaLedger(home) {
         m = UI_VIDEO_RE.exec(line)
         if (m) {
           // 仅用于兜底展示（state 文件被清时至少知道建过任务），不计钱
+          continue
+        }
+        // 取消 / 超时（2.7.10）：计数；带 cloud- 产物名的按「已出图」计入金额
+        m = UI_ABORT_RE.exec(line)
+        if (m) {
+          const at = Date.parse(m[1])
+          const reason = m[2]
+          const model = m[3].trim()
+          const rawFile = m[5].trim()
+          const base = rawFile === '无' ? '' : rawFile.split(/[\\/]/).pop() || ''
+          const hasFile = base.startsWith('cloud-')
+          aborts.push({ kind: 'img', at, model, reason, file: hasFile ? base : '' })
+          if (hasFile) {
+            images.push({ kind: 'img', at, model, provider: '', size: '', file: base, src: 'ui-log-abort', aborted: true })
+          }
           continue
         }
       }
@@ -133,5 +164,5 @@ export async function readCloudMediaLedger(home) {
 
     if (sawSomething) dirsFound.push(dir)
   }
-  return { images, videos, dirsFound }
+  return { images, videos, aborts, dirsFound }
 }

@@ -2105,6 +2105,10 @@ export async function collectUsage(ctx, options) {
     videoUSD: 0,
     unpricedImages: 0,
     unpricedVideos: 0,
+    // 取消 / 超时（2.7.10）：取消的图钱已花、图也在（有文件就计入上面的 images）
+    abortedImages: 0,
+    abortedNoFile: 0,
+    timeoutImages: 0,
   }
   let mediaDeduped = 0
   let mediaSkippedByWindow = 0
@@ -2144,6 +2148,7 @@ export async function collectUsage(ctx, options) {
 
     if (rec.kind === 'img') {
       mediaTotals.images += 1
+      if (rec.aborted === true) mediaTotals.abortedImages += 1
       if (cost === null) mediaTotals.unpricedImages += 1
       else {
         mediaTotals.imageCNY += cny
@@ -2206,9 +2211,15 @@ export async function collectUsage(ctx, options) {
     for (const rec of scanned.media || []) addMediaRecord(rec)
   }
   // 2) 影像工坊面板侧账本（网页手动操作那条道 + 视频任务状态）
-  const mediaLedger = await readCloudMediaLedger(home).catch(() => ({ images: [], videos: [], dirsFound: [] }))
+  const mediaLedger = await readCloudMediaLedger(home).catch(() => ({ images: [], videos: [], aborts: [], dirsFound: [] }))
   for (const rec of mediaLedger.images) addMediaRecord(rec)
   for (const rec of mediaLedger.videos) addMediaRecord(rec)
+  // 取消/超时的计数（不去重：这是「发起过几次」的账，不是张数账）
+  for (const a of mediaLedger.aborts || []) {
+    if (!(a.at >= cutoff)) continue
+    if (a.reason === '超时') mediaTotals.timeoutImages += 1
+    else if (a.file === '') mediaTotals.abortedNoFile += 1
+  }
 
   const byMediaModel = [...mediaByModel.values()]
     .map((mb) => ({
@@ -2246,6 +2257,10 @@ export async function collectUsage(ctx, options) {
       unpricedVideos: mediaTotals.unpricedVideos,
       deduped: mediaDeduped,
       skippedByWindow: mediaSkippedByWindow,
+      // 面板「取消 / 超时」：取消的进了上面的 images（钱已花、图也在）；超时只计数
+      abortedImages: mediaTotals.abortedImages,
+      abortedNoFile: mediaTotals.abortedNoFile,
+      timeoutImages: mediaTotals.timeoutImages,
     },
     byModel: byMediaModel,
     byDay: mediaByDay,
