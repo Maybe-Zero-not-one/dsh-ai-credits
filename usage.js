@@ -25,7 +25,7 @@ import { promisify } from 'node:util'
 
 import { PRICE_PROVIDERS } from './prices.js'
 import { PROVIDER_KEY_MAP } from './official-usage.js'
-import { goUsageUSD, goModelLimit, buildGoPool, OPENCODE_GO_SNAPSHOT_AT, isGoPeakAt, goPeakRule, goPeakNote } from './opencode-go.js'
+import { goUsageUSD, goModelLimit, goModelPrice, buildGoPool, OPENCODE_GO_SNAPSHOT_AT, OPENCODE_GO_SOURCE, isGoPeakAt, goPeakRule, goPeakNote } from './opencode-go.js'
 import { cnTiersOf, cnTierById, billingClassOfTerm, CN_TIERS_SNAPSHOT_AT } from './cn-tiers.js'
 import { CODING_PLANS, PLAN_SNAPSHOT_AT } from './plans.js'
 import { MEDIA_PRICE_SNAPSHOT_AT, imageUnitPrice, videoCost, shortProvider } from './media-prices.js'
@@ -855,9 +855,22 @@ const normalizeSessionId = (value) =>
     .trim()
     .replace(/^session-/, '')
 
+/**
+ * 按天归属用哪个时区（2.7.11）。
+ *
+ * 官方账单（OpenCode Go / DeepSeek 那些导出的 CSV）都是**按 UTC 日**记账；
+ * 板子这边按本地日聚合。差几个小时的用量就会跨到前一天，看起来像「算错了」。
+ * 所以给 `/usage?dayBasis=utc` 一个开关：切到 UTC 就能和官方表逐日对齐。
+ *
+ * 用模块级变量而不是给 dayOf 加参数 —— 它在十几处被调用，逐个透传容易漏。
+ * collectUsage 每次进函数就设定，单进程内请求串行跑，没有并发风险。
+ */
+let DAY_BASIS = 'local'
+
 const dayOf = (ms) => {
   if (!Number.isFinite(ms) || ms <= 0) return null
   const d = new Date(ms)
+  if (DAY_BASIS === 'utc') return d.toISOString().slice(0, 10)
   const pad = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
@@ -1015,18 +1028,16 @@ const SUBSCRIPTION_PLAN_HINTS = {
 }
 
 /**
- * 美元套餐折人民币的参考汇率。
+ * 美元折人民币的汇率。
  *
- * 只在「参考月费 / 赠送汇总 / 额度池基础价」这些地方用 —— 等价金额自己的币种不动。
- * 写死一个近似值而不是走实时汇率：这不是账，是拿来做「值不值」的判断，
- * 差几个点不影响结论，界面上也会把「按 $1≈¥X 折」写出来。
+ * 2.7.11 起**不再写死**：宿主每轮会 `resolveFx()`（`fx.js`，12 小时缓存）并把结果通过
+ * `options.fx.usdCny` 传进来；下面这个 6.66 只是「一次都没拿到」时的兜底。
+ * 界面上会标出当前用的是「实时（来源 + 时间）」还是「内置常数」。
  *
- * ⚠ 2.7.9 订正：原来是 7.2（早期拍的值），实测 2026-11-29 实盘 6.65~6.67
- *   （ECB 11-27 6.6544 / er-api 11-28 6.6709）—— 7.2 把美元金额高估了 8%。
- *   现在改成 6.66。这是个**快照常数**，隔一段时间要核一次；
- *   改这一处即可，前端 client.js 的兜底常数 USD_CNY 跟着改。
+ * 历史：早期拍 7.2（把美元金额高估 8%），2.7.9 订正成实盘 6.66 的快照。
+ * 前端 `client.js` 的 `USD_CNY` 兜底常数与这里保持一致。
  */
-const USD_TO_CNY = 6.66
+let USD_TO_CNY = 6.66
 
 /**
  * 这条订阅线路的参考月费（人民币）。
@@ -1797,6 +1808,12 @@ export async function collectUsage(ctx, options) {
   // 宿主进程里 DSH_HOME 不一定是环境变量（桌面版就没有），跟 index.js 用同一套兜底
   const home = process.env.DSH_HOME || join(homedir(), '.dsh')
   const windowKey = options && WINDOWS[options.window] ? options.window : 'month'
+  // 按天归属：本地日（默认）或 UTC（对齐官方账单）
+  DAY_BASIS = options && options.dayBasis === 'utc' ? 'utc' : 'local'
+  // 实时汇率（2.7.11）：宿主拉到就覆盖常数；没拉到时保留上一个/默认 6.66
+  if (options && options.fx && Number.isFinite(Number(options.fx.usdCny)) && Number(options.fx.usdCny) > 1) {
+    USD_TO_CNY = Number(options.fx.usdCny)
+  }
   // 官网实时价（宿主拉好传进来）；没有就用 prices.js 的快照
   const official = options && options.official ? options.official : null
   // 官方导出的用量账单（CSV）—— 用来把官方金额摆到对应渠道旁边
@@ -2343,6 +2360,26 @@ export async function collectUsage(ctx, options) {
         : { price: null, alias: null }
       const price = withOfficial(looked.price, official)
       const alias = looked.alias
+      /**
+       * OpenCode Go：等价金额走**官方额度表**（美元、含分时倍率），不走各家原厂价（2.7.10）。
+       *
+       * 之前这里跟别的线路一样用 `lookupPrice` —— `deepseek-v4.1-flash` 会被别名成
+       * `deepseek-flash`、按 DeepSeek 的**人民币**价（¥2/¥8/¥0.04 每 M）折，于是：
+       * 币种标成 CNY、金额比真实额度消耗大一个量级（¥162 vs 实际 $24 上下），
+       * 「等价月费 ¥694 / 划算 10.4 倍」这种结论整个失真。
+       * 官方额度表本来就是美元，且分时倍率已经算进 `goUsageUSD` 的第三参数。
+       */
+      const goWorth = (() => {
+        if (bucket.provider !== 'opencode-go') return null
+        const totals = { inputTokens: bucket.input, outputTokens: bucket.output, cacheReadTokens: bucket.cacheRead }
+        const peaked = goUsageUSD(bucket.model, totals, {
+          inputTokens: bucket.goPeak.input,
+          outputTokens: bucket.goPeak.output,
+          cacheReadTokens: bucket.goPeak.cacheRead,
+        })
+        if (peaked === null) return null
+        return { usd: peaked, table: goModelPrice(bucket.model) }
+      })()
 
       if (!realBilled && !estimate) {
         // 纯套餐 / 订阅线路：只报 token 和（能拿到的）积分，不折金额。
@@ -2353,9 +2390,10 @@ export async function collectUsage(ctx, options) {
           creditCalls += bucket.calls
         }
         const balance = creditBalances[bucket.provider] || null
-        const cost = folded ? costOf(price, bucket) : null
+        const cost = goWorth !== null ? goWorth.usd : folded ? costOf(price, bucket) : null
+        const costCurrency = goWorth !== null ? 'USD' : price ? price.currency : null
         if (cost !== null) {
-          if (price.currency === 'USD') {
+          if (costCurrency === 'USD') {
             estimateUSD += cost
             worthUSD += cost
           } else {
@@ -2372,20 +2410,26 @@ export async function collectUsage(ctx, options) {
           billingManual: billing.manual(bucket.provider),
           // 订阅线路额外打开了折算：带着等价金额和折合月费出来
           worth:
-            cost === null
+            cost === null || costCurrency === null
               ? null
               : {
                   cost: Number(cost.toFixed(4)),
-                  currency: price.currency,
+                  currency: costCurrency,
                   monthly: monthly(cost),
-                  monthlyCNY: price.currency === 'USD' ? monthly(cost * USD_TO_CNY) : monthly(cost),
-                  priceProvider: price.providerTitle,
-                  priceInput: price.input,
-                  priceOutput: price.output,
-                  priceCacheRead: Number(price.cacheRead.toFixed(4)),
-                  pricingUrl: price.pricingUrl,
-                  priceDate: price.sourceDate,
-                  alias,
+                  monthlyCNY: costCurrency === 'USD' ? monthly(cost * USD_TO_CNY) : monthly(cost),
+                  // OpenCode Go 走官方额度表：单价来自官方（美元/百万 token），别显示 DeepSeek 的人民币价
+                  priceProvider: goWorth !== null ? 'OpenCode Go 官方额度表' : price.providerTitle,
+                  priceInput: goWorth !== null ? goWorth.table.input : price.input,
+                  priceOutput: goWorth !== null ? goWorth.table.output : price.output,
+                  priceCacheRead:
+                    goWorth !== null
+                      ? goWorth.table.cacheRead === null
+                        ? null
+                        : Number(goWorth.table.cacheRead.toFixed(4))
+                      : Number(price.cacheRead.toFixed(4)),
+                  pricingUrl: goWorth !== null ? OPENCODE_GO_SOURCE : price.pricingUrl,
+                  priceDate: goWorth !== null ? OPENCODE_GO_SNAPSHOT_AT : price.sourceDate,
+                  alias: goWorth !== null ? null : alias,
                 },
           calls: bucket.calls,
           inputTokens: bucket.input,
@@ -2417,7 +2461,9 @@ export async function collectUsage(ctx, options) {
         }
       }
 
-      const cost = costOf(price, bucket)
+      // opencode-go 走官方额度表（美元、含峰时倍率），别用原厂人民币价折算（2.7.10）
+      const cost = goWorth !== null ? goWorth.usd : costOf(price, bucket)
+      const costCurrency = goWorth !== null ? 'USD' : price ? price.currency : null
       // 等价金额单独累加，绝不混进「实际花费」那个数
       if (!realBilled) {
         // unknown 不进订阅账（同上）
@@ -2428,13 +2474,13 @@ export async function collectUsage(ctx, options) {
       } else if (cost === null) {
         unknownTokens += bucket.total
         unknownCalls += bucket.calls
-      } else if (price.currency === 'USD') {
+      } else if (costCurrency === 'USD') {
         costUSD += cost
       } else {
         costCNY += cost
       }
       if (!realBilled && cost !== null) {
-        if (price.currency === 'USD') estimateUSD += cost
+        if (costCurrency === 'USD') estimateUSD += cost
         else estimateCNY += cost
       }
 
@@ -2468,15 +2514,22 @@ export async function collectUsage(ctx, options) {
         cacheWriteTokens: bucket.cacheWrite,
         totalTokens: bucket.total,
         cost: cost === null ? null : Number(cost.toFixed(4)),
-        currency: price ? price.currency : null,
+        currency: costCurrency,
         creditRemaining: null,
         creditAccount: null,
         creditSupported: false,
         routeLabel: null,
-        priceProvider: price ? price.providerTitle : null,
-        priceInput: price ? price.input : null,
-        priceOutput: price ? price.output : null,
-        priceCacheRead: price ? Number(price.cacheRead.toFixed(4)) : null,
+        priceProvider: goWorth !== null ? 'OpenCode Go 官方额度表' : price ? price.providerTitle : null,
+        priceInput: goWorth !== null ? goWorth.table.input : price ? price.input : null,
+        priceOutput: goWorth !== null ? goWorth.table.output : price ? price.output : null,
+        priceCacheRead:
+          goWorth !== null
+            ? goWorth.table.cacheRead === null
+              ? null
+              : Number(goWorth.table.cacheRead.toFixed(4))
+            : price
+              ? Number(price.cacheRead.toFixed(4))
+              : null,
         cacheReadFromNote: price ? price.cacheReadFromNote : null,
         pricingUrl: price ? price.pricingUrl : null,
         priceDate: price ? price.sourceDate : null,
@@ -2873,7 +2926,18 @@ export async function collectUsage(ctx, options) {
     worthMeta: {
       windowDays: windowMeta.days,
       usdToCny: USD_TO_CNY,
+      // 汇率口径（2.7.11）：实时来自哪个源、什么时候拉的；live=false 表示用的是内置常数
+      fx: options && options.fx ? {
+        source: options.fx.source || null,
+        label: options.fx.label || null,
+        at: Number(options.fx.at) || 0,
+        sourceDate: options.fx.sourceDate || null,
+        live: options.fx.live !== false,
+        stale: options.fx.stale === true,
+      } : null,
       planSnapshotAt: PLAN_SNAPSHOT_AT,
+      // 按天归属的时区（2.7.11）：local = 本机本地日；utc = 对齐官方账单那种记法
+      dayBasis: DAY_BASIS,
     },
     creditBalances,
     timeline,

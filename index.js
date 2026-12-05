@@ -25,6 +25,7 @@ import {
 } from './codingplan.js'
 import { collectDshApi } from './dsh-api.js'
 import { collectUsage, describeBilling } from './usage.js'
+import { resolveFx } from './fx.js'
 import { fetchOfficialPricing } from './pricing-sync.js'
 import { fetchGoModels, searchGoModels, OPENCODE_GO_TIERS, OPENCODE_GO_SNAPSHOT_AT } from './opencode-go.js'
 import { cnTierById } from './cn-tiers.js'
@@ -1566,6 +1567,17 @@ export function apply(ctx, config) {
     res.end(JSON.stringify(body))
   }
 
+  /**
+   * 实时汇率（2.7.11）：内存里缓存 5 分钟，读盘/联网都交给 fx.js。
+   * 拿不到就返回内置常数，绝不因为汇率炸掉整页。
+   */
+  let fxMemo = null
+  const currentFx = async () => {
+    if (fxMemo !== null && Date.now() - fxMemo.atMs < 5 * 60 * 1000) return fxMemo.value
+    const value = await resolveFx(CFG_DIR).catch(() => ({ usdCny: 6.66, source: 'fallback', label: '内置常数', at: 0, live: false }))
+    fxMemo = { atMs: Date.now(), value }
+    return value
+  }
   /** 用量时间窗：?window=day|week|month，认不出来就用默认的 month */
   const usageWindowOf = (req) => {
     try {
@@ -1574,6 +1586,18 @@ export function apply(ctx, config) {
       return value === 'day' || value === 'week' || value === 'month' ? value : undefined
     } catch (error) {
       return undefined
+    }
+  }
+
+  /**
+   * 按天归属用哪个时区：?dayBasis=utc 对齐官方账单（2.7.11），不传就是本地日。
+   */
+  const dayBasisOf = (req) => {
+    try {
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+      return parsed.searchParams.get('dayBasis') === 'utc' ? 'utc' : 'local'
+    } catch (error) {
+      return 'local'
     }
   }
 
@@ -1601,7 +1625,7 @@ export function apply(ctx, config) {
           // Go 官方额度表：先拉（有 6h 缓存），让折算能用上新价，再算用量
           const goLive = await fetchGoModels().catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR).catch(() => null)
-          const usage = await collectUsage(ctx, { window: usageWindowOf(req), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsage(ctx, { window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
           sendJson(res, 200, currentPayload(dshApi, usage, official, officialUsage, goLive))
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String((error && error.message) || error) })
@@ -1637,7 +1661,7 @@ export function apply(ctx, config) {
           const official = await fetchOfficialPricing({ force: true }).catch(() => null)
           const goLive = await fetchGoModels({ force: refreshRequested(req) }).catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR, { force: true }).catch(() => null)
-          const usage = await collectUsage(ctx, { force: true, window: usageWindowOf(req), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsage(ctx, { force: true, window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
           // 「重新读」也带全表（界面额度检索表就在这栏）
           const goRoute = dshApi && Array.isArray(dshApi.routes) ? dshApi.routes.find((r) => r.id === 'opencode-go') : null
           const opencodeGo = {
@@ -1752,7 +1776,7 @@ export function apply(ctx, config) {
           const official = await fetchOfficialPricing().catch(() => null)
           const goLive = await fetchGoModels().catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR).catch(() => null)
-          const usage = await collectUsage(ctx, { window: usageWindowOf(req), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsage(ctx, { window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
           sendJson(res, 200, currentPayload(dshApi, usage, official, officialUsage, goLive))
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String((error && error.message) || error) })
