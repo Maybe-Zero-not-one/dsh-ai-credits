@@ -1067,6 +1067,9 @@ window.__ModuleLoader__.load({
 .ac-limit-detail { margin-top: 10px; font-size: 11.5px; }
 .ac-limit-detail summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
 .ac-limit-detail summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-limit-cand { margin-top: 12px; font-size: 11.5px; }
+.ac-limit-cand summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-limit-cand summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
 .ac-limit-src { margin-right: 4px; font-size: 9px; padding: 0 4px; border-radius: 4px; vertical-align: 1px;
   font-weight: 650; color: var(--dsw-alias-state-ok-primary, #3aa76d);
   background: color-mix(in srgb, var(--dsw-alias-state-ok-primary, #3aa76d) 18%, transparent); }
@@ -6446,7 +6449,7 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'ac-usage', style: { marginTop: '8px' } },
                     channel.models
-                      .filter((m) => m.usedUSD > 0)
+                      .filter((m) => (m.usedUSD !== null && m.usedUSD > 0) || (m.afp !== undefined && m.afp !== null && m.afp > 0))
                       .slice(0, 20)
                       .map((m) =>
                         h(
@@ -6541,6 +6544,39 @@ window.__ModuleLoader__.load({
             })(),
           ),
         ),
+        // 「可能有限额、但本机没有窗口数据」的候选（2.7.15）：不猜，只列清单 + 告诉你怎么补
+        (() => {
+          const cands = usage && Array.isArray(usage.limitCandidates) ? usage.limitCandidates : []
+          if (cands.length === 0) return null
+          return h(
+            'details',
+            { className: 'ac-limit-cand' },
+            h('summary', null, '还有 ' + String(cands.length) + ' 条订阅渠道没有窗口数据（可能有限额，插件不敢猜）'),
+            h(
+              'div',
+              { className: 'ac-limit-note', style: { marginTop: '6px' } },
+              '窗口定义各家不同（有的按积分、有的按额度池、有的根本没有窗口），所以这几条只列出来，不替你决定：',
+              '要算就把「订阅形式」改成「额度池订阅」并填每模型额度，或者在对应卡片里同步官方读数。',
+            ),
+            h(
+              'div',
+              { className: 'ac-usage', style: { marginTop: '8px' } },
+              cands.map((c) =>
+                h(
+                  'div',
+                  { className: 'ac-usage-row', key: c.provider },
+                  h('span', { className: 'ac-usage-model' }, c.label),
+                  h(
+                    'span',
+                    { className: 'ac-usage-num' },
+                    c.hasOfficial ? '已同步官方读数' : c.hasPool ? '有额度池配置' : '没有窗口数据',
+                  ),
+                  h('div', { className: 'ac-limit-note', style: { marginTop: '4px' } }, c.hint),
+                ),
+              ),
+            ),
+          )
+        })(),
       ]
 
 

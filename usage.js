@@ -1666,6 +1666,8 @@ function billingRules(overrides) {
         pools: entry.quotaPools.slice(),
       }
     },
+    /** 有覆盖记录的线路 id（2.7.15）：额度池 / AFP 覆盖都可能落在任意一条线路上 */
+    providers: () => [...map.keys()],
     /** AFP 三个窗口的额度覆盖（2.7.13）：没填 null，调用方按档位取默认 */
     afpQuota: (provider) => {
       const entry = entryOf(provider)
@@ -1828,6 +1830,8 @@ export function describeBilling(overrides) {
     afpQuota: (provider) => rules.afpQuota(provider),
     /** 官方 AFP 读数（2.7.14）：人工从控制台同步进来的三个数 */
     afpOfficial: (provider) => rules.afpOfficial(provider),
+    /** 有覆盖记录的线路 id 列表（2.7.15）：界面靠它列出「可能有限额但没数据」的候选 */
+    providers: () => rules.providers(),
     /** 本地 CLI agent 的本机登录态（2.7.2）；不是这类线路返回 null */
     localCli: (provider) => {
       if (!isLocalCliAgent(provider)) return null
@@ -2575,6 +2579,58 @@ export async function collectUsage(ctx, options) {
     }
     return out
   })()
+  /**
+   * 「可能有限额、但插件没有窗口数据」的候选（2.7.15）。
+   *
+   * 只靠本机数据无法断定别家有没有 5 小时 / 周 / 月窗口 —— 各家定义不一样，
+   * 有的按积分、有的按额度池、有的压根没有窗口。所以这里不猜，只说清单：
+   *   · 订阅制（credits / estimate）但没出现在 limitWindows 里的线路
+   *   · 额度池渠道只在 billing.json 里填了 quotaPools 才会算窗口
+   * 界面照这张清单提示「去补额度池」或「去控制台同步官方读数」。
+   */
+  const limitCandidates = (() => {
+    const covered = new Set(limitWindows.map((c) => c.provider))
+    const known = {
+      'opencode-go': '官方 5 小时 / 周 / 月三档，填了额度池就能算',
+      'ark-agent-plan-cn': '官方 AFP 三档，可在卡片里同步控制台读数',
+    }
+    const rows = []
+    // 已知「有窗口 / 确定没有窗口」两类；不在表里的一律说「插件不知道」，不猜
+    const noWindow = {
+      codearts: '官方只给积分（套餐余量），没有 5 小时 / 周 这种时间窗',
+      qoder: '官方只给积分，没有 token 时间窗',
+      trae: '官方只给积分（签到另得），没有 token 时间窗',
+      workbuddy: '官方只给积分，没有 token 时间窗',
+      volcengine: '特价 token 包按量扣，不属于时间窗限额',
+      'qwen-token-plan': '通义 Token Plan 有 5 小时 / 天 限额，但接口没开放，只能按用量估算',
+    }
+    const ids = new Set(billing.providers ? billing.providers() : [])
+    for (const { scanned } of ordered) {
+      for (const row of scanned.rows || []) if (row.provider) ids.add(row.provider)
+    }
+    for (const id of ids) {
+      if (covered.has(id)) continue
+      const mode = billing.effective ? billing.effective(id) : null
+      if (mode !== 'credits' && mode !== 'estimate') continue
+      const pool = billing.quotaPool ? billing.quotaPool(id) : null
+      const official = billing.afpOfficial ? billing.afpOfficial(id) : null
+      rows.push({
+        provider: id,
+        label: id,
+        hasPool: pool !== null && Array.isArray(pool.pools) && pool.pools.length > 0,
+        hasOfficial: official !== null,
+        known: known[id] || null,
+        hint:
+          pool !== null
+            ? '填了额度池但窗口是空的 —— 看看 quotaPools 里的模型 id 跟日志里的模型 id 对不对得上'
+            : noWindow[id] !== undefined
+              ? noWindow[id]
+              : known[id] || '这家的窗口定义插件不知道；填额度池或同步官方读数后才会出现在上面',
+        kind: noWindow[id] !== undefined ? 'no-window' : known[id] !== undefined ? 'window' : 'unknown',
+      })
+    }
+    return rows.slice(0, 30)
+  })()
 
 
   // 扫过新内容就把结果写盘，下次重载直接复用（异步，不挡本次响应）
@@ -3230,6 +3286,8 @@ export async function collectUsage(ctx, options) {
     creditBalances,
     // 分时限额（2.7.12）：5 小时 / 周 / 月三层窗口，只给有窗口限额的渠道（目前 OpenCode Go）
     limitWindows,
+    // 「可能有限额、但本机没有窗口数据」的候选（2.7.15）：界面照它提示怎么补
+    limitCandidates,
     timeline,
     // 云端出图 / 出视频花费（独立小节，不并入上面的 token 折算）
     media,
