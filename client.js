@@ -32,6 +32,13 @@ window.__ModuleLoader__.load({
      * 跟 usage.js 的 USD_TO_CNY 保持同一个值。
      */
     const USD_CNY = 6.66
+    /**
+     * 全局显示口径（2.7.11）：'' 表示按原生币种；'USD' / 'CNY' 表示统一换算成那个单位。
+     * 每次渲染由 CreditsPage 覆盖（见 fxMode / worthMeta），fmtMoney 直接读这两个变量，
+     * 免得把币种参数一路透传进上百个调用点。
+     */
+    let DISPLAY_CCY = ''
+    let DISPLAY_RATE = USD_CNY
 
     /**
      * 订阅制线路的积分消耗与余额。
@@ -505,8 +512,16 @@ window.__ModuleLoader__.load({
 
     const fmtPrice = (value, currency) => {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-      const text = Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000)
-      return currencySymbol(currency) + text
+      const native = currency === 'USD' ? 'USD' : 'CNY'
+      let amount = value
+      let shown = native
+      // 跟 fmtMoney 同一套显示口径（2.7.11）：按钮切到 $ / ¥ 时这里也要跟着换
+      if (DISPLAY_CCY !== '' && DISPLAY_CCY !== native) {
+        amount = native === 'CNY' ? value / DISPLAY_RATE : value * DISPLAY_RATE
+        shown = DISPLAY_CCY
+      }
+      const text = Number.isInteger(amount) ? String(amount) : String(Math.round(amount * 1000) / 1000)
+      return currencySymbol(shown) + text
     }
 
     const fmtContext = (k) => (typeof k === 'number' && k > 0 ? k + 'K' : '—')
@@ -575,7 +590,11 @@ window.__ModuleLoader__.load({
 .ac-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-brand-primary, #3b82f6); filter: brightness(1.08); }
 .ac-tabs { display: inline-flex; gap: 3px; margin: 20px 0 2px; padding: 3px; border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.08));
-  border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.20)); }
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.20));
+  align-items: center; flex-wrap: wrap; max-width: 100%; }
+/* 选项卡行里的口径开关分隔（2.7.11） */
+.ac-tabs-sep { width: 1px; height: 14px; margin: 0 3px;
+  background: var(--dsw-alias-border-l1, rgba(128,128,128,.28)); }
 .ac-tab { padding: 6px 15px; border: none; border-radius: 7px; background: transparent; font-family: inherit;
   font-size: 12.5px; color: var(--dsw-alias-label-secondary, #8a8f98); cursor: pointer; }
 .ac-tab:hover { color: var(--dsw-alias-label-primary, inherit); }
@@ -1025,6 +1044,29 @@ window.__ModuleLoader__.load({
 .ac-dsh-section { margin-top: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
   text-transform: uppercase; color: var(--dsw-alias-label-secondary, #8a8f98); }
 
+/* ---- 限额窗口（2.7.12）：5 小时 / 周 / 月三层 ---- */
+.ac-limit-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.ac-limit-card { padding: 11px 13px; border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.20));
+  background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.06)); }
+.ac-limit-card[data-tone="high"] { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d68a00) 55%, transparent); }
+.ac-limit-card[data-tone="over"] { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d94a4a) 60%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d94a4a) 7%, transparent); }
+.ac-limit-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ac-limit-label { font-size: 11.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-limit-pct { font-size: 11.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-limit-pct b { font-size: 14px; color: var(--dsw-alias-label-primary, inherit); }
+.ac-limit-bar { margin-top: 7px; height: 6px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary, #8a8f98) 22%, transparent); }
+.ac-limit-bar i { display: block; height: 100%; border-radius: 999px;
+  background: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-limit-card[data-tone="high"] .ac-limit-bar i { background: var(--dsw-alias-state-warn-primary, #d68a00); }
+.ac-limit-card[data-tone="over"] .ac-limit-bar i { background: var(--dsw-alias-state-error-primary, #d94a4a); }
+.ac-limit-meta { margin-top: 6px; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-limit-note { margin-top: 3px; font-size: 10px; line-height: 1.55; color: var(--dsw-alias-label-secondary, #8a8f98); opacity: .85; }
+.ac-limit-detail { margin-top: 10px; font-size: 11.5px; }
+.ac-limit-detail summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-limit-detail summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
 /* ---- 用量花费 ---- */
 .ac-spend { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;
   margin-top: 14px; }
@@ -1325,6 +1367,10 @@ window.__ModuleLoader__.load({
       const [planRegion, setPlanRegion] = React.useState('all')
       // 用量的时间范围：今天 / 近 7 天 / 近 30 天
       const [usageWindow, setUsageWindow] = React.useState('month')
+      // 按天归属的时区（2.7.11）：local = 本机本地日；utc = 对齐官方账单（OpenCode / DeepSeek 导出都是 UTC 日）
+      const [dayBasis, setDayBasis] = React.useState('local')
+      // 金额显示单位（2.7.11）：'' = 原生币种；'USD' / 'CNY' = 统一换算
+      const [fxMode, setFxMode] = React.useState('')
       // 接入栏：要不要把「本机还没配起来」的线路也显示出来（默认收起，2.7.1）
       const [showUnconfigured, setShowUnconfigured] = React.useState(false)
       // 套餐卡的「按家折叠」（2.7.9）：{ provider: true=展开 }；planFoldAll 只用于全局按钮文案
@@ -1344,7 +1390,10 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(async () => {
         try {
-          const suffix = usageWindow === 'month' ? '' : '?window=' + usageWindow
+          const params = []
+          if (usageWindow !== 'month') params.push('window=' + usageWindow)
+          if (dayBasis === 'utc') params.push('dayBasis=utc')
+          const suffix = params.length > 0 ? '?' + params.join('&') : ''
           const response = await fetch(API + '/list' + suffix, { cache: 'no-store', credentials: 'same-origin' })
           if (!response.ok) throw new Error('HTTP ' + response.status)
           const payload = await response.json()
@@ -1363,7 +1412,7 @@ window.__ModuleLoader__.load({
         } catch (failure) {
           setError(String((failure && failure.message) || failure))
         }
-      }, [usageWindow])
+      }, [usageWindow, dayBasis])
 
       /**
        * 删掉一条入口。宿主会留档：种子不会被补回来，联网再搜到同一条只记「存疑」。
@@ -2027,6 +2076,18 @@ window.__ModuleLoader__.load({
             onClick: () => setView('usage'),
           },
           '用量花费',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'ac-tab',
+            role: 'tab',
+            'aria-selected': view === 'limits',
+            'data-on': view === 'limits' ? '' : undefined,
+            onClick: () => setView('limits'),
+          },
+          '限额窗口',
         ),
       )
 
@@ -2859,9 +2920,14 @@ window.__ModuleLoader__.load({
        * 这里按 provider 建个索引，本机接入栏每条订阅卡直接用，不必再算一遍。
        */
       const dshWorthList = data && data.usage && Array.isArray(data.usage.subscriptionWorth) ? data.usage.subscriptionWorth : []
+
       const worthByProvider = new Map()
       for (const row of dshWorthList) worthByProvider.set(row.provider, row)
       const worthMeta = data && data.usage && data.usage.worthMeta ? data.usage.worthMeta : null
+      // 显示口径（2.7.11）：worthMeta 拿到之后再定，后面所有 fmtMoney 调用照它换单位
+      DISPLAY_CCY = fxMode
+      DISPLAY_RATE = worthMeta && Number.isFinite(worthMeta.usdToCny) ? worthMeta.usdToCny : USD_CNY
+      const fxMeta = worthMeta && worthMeta.fx ? worthMeta.fx : null
       // 这个时间窗里哪些线路有用量 —— 开关折算但没用量时，别说成「没有公开价」
       const dshUsageProviders = new Set(
         data && data.usage && Array.isArray(data.usage.bySource)
@@ -4878,10 +4944,22 @@ window.__ModuleLoader__.load({
         if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'
         return String(Math.round(n))
       }
+      /**
+       * 金额显示（2.7.11）：`DISPLAY_CCY` 为空时按原生币种，设成 'USD' / 'CNY' 就统一换算。
+       * 换算用实时汇率（payload 的 `worthMeta.usdToCny`，宿主从 ECB 拉的 12 小时缓存）。
+       */
       const fmtMoney = (n, currency) => {
         if (!Number.isFinite(n)) return '—'
-        const symbol = currency === 'USD' ? '$' : '¥'
-        return symbol + (n >= 100 ? n.toFixed(1) : n.toFixed(2))
+        const native = currency === 'USD' ? 'USD' : 'CNY'
+        let value = n
+        let shown = native
+        if (DISPLAY_CCY !== '' && DISPLAY_CCY !== native) {
+          value = native === 'CNY' ? n / DISPLAY_RATE : n * DISPLAY_RATE
+          shown = DISPLAY_CCY
+        }
+        const symbol = shown === 'USD' ? '$' : '¥'
+        const abs = Math.abs(value)
+        return symbol + (abs >= 100 ? value.toFixed(1) : abs >= 0.01 ? value.toFixed(2) : value.toFixed(3))
       }
       /** 积分：整数不带小数点，小数留一位 */
       const fmtCredits = (n) => {
@@ -5506,7 +5584,8 @@ window.__ModuleLoader__.load({
               : null,
             routeWorth !== null
               ? (() => {
-                  const worthKey = 'worth:' + route.provider
+                  // 跟下面「订阅划算」那一栏用不同的键，两块各开各的（2.7.11 修）
+                  const worthKey = 'dsh-worth:' + route.provider
                   const worthOpen = expanded === worthKey
                   return h(
                     'span',
@@ -5639,6 +5718,56 @@ window.__ModuleLoader__.load({
                   item.label,
                 ),
               ),
+              // 口径开关（2.7.11）：按天归属的时区 + 金额单位，都挂在同一个选项卡行上
+              h('span', { className: 'ac-tabs-sep', key: '__sep' }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ac-chip',
+                  key: '__day-basis',
+                  'data-on': dayBasis === 'utc' ? '' : undefined,
+                  title: '官方导出的账单按 UTC 日记账，本地日按北京时间；点一下切换',
+                  onClick: () => setDayBasis(dayBasis === 'utc' ? 'local' : 'utc'),
+                },
+                '按天：' + (dayBasis === 'utc' ? 'UTC' : '本地'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ac-chip',
+                  key: '__fx-mode',
+                  'data-on': fxMode === 'USD' ? '' : undefined,
+                  title:
+                    '当前换算 $1≈¥' +
+                    String(DISPLAY_RATE.toFixed(4)) +
+                    (fxMeta && fxMeta.live ? '（' + (fxMeta.label || '实时') + (fxMeta.sourceDate ? ' · ' + fxMeta.sourceDate : '') + '）' : '（内置常数）') +
+                    '；点一下在 原生 / $ / ¥ 之间切换',
+                  onClick: () => setFxMode(fxMode === '' ? 'USD' : fxMode === 'USD' ? 'CNY' : ''),
+                },
+                '金额：' + (fxMode === '' ? '原生' : fxMode === 'USD' ? '$' : '¥'),
+              ),
+            )
+          : null,
+
+        // 口径说明（2.7.11）：开关在上一行，这里只写「现在按什么算」，汇率标出实时还是常数
+        usage !== null
+          ? h(
+              'div',
+              { className: 'ac-note', style: { marginTop: '6px' } },
+              '「按天」按 ',
+              h('b', null, dayBasis === 'utc' ? 'UTC 日' : '本地日'),
+              ' 归属（',
+              dayBasis === 'utc' ? 'UTC，与官方导出的账单一致' : '北京时间，与你的作息一致',
+              '）；金额按 ',
+              h('b', null, fxMode === '' ? '原生币种' : fxMode === 'USD' ? '美元 $' : '人民币 ¥'),
+              ' 显示，换算汇率 ',
+              h('b', null, '$1≈¥' + DISPLAY_RATE.toFixed(4)),
+              fxMeta && fxMeta.live
+                ? '（实时 · ' + (fxMeta.label || '') + (fxMeta.sourceDate ? ' · ' + fxMeta.sourceDate : '') + '）'
+                : '（内置常数，联网后自动换成实时）',
+              '。',
             )
           : null,
 
@@ -6016,7 +6145,8 @@ window.__ModuleLoader__.load({
                 usageWorth.map((row) => {
                   const verdict = row.verdict ? WORTH_VERDICTS[row.verdict] || null : null
                   // 用 worth:<线路> 作展开键 —— 跟订阅卡的时间轴（用纯线路 id）互不干扰，两块能同时开着
-                  const worthKey = 'worth:' + row.provider
+                  // 与订阅卡上的内联折算用不同的键，互不牵连（2.7.11 修）
+                  const worthKey = 'usage-worth:' + row.provider
                   const worthOpen = expanded === worthKey
                   const hasDetail =
                     (Array.isArray(row.modelRows) && row.modelRows.length > 0) ||
@@ -6209,6 +6339,96 @@ window.__ModuleLoader__.load({
             )
           : null,
       ]
+      /**
+       * 限额窗口（2.7.12）：只列**真有窗口限额**的渠道。
+       *
+       * 数据由宿主算好（payload 的 `usage.limitWindows`）：官方规则 ——
+       * 5 小时窗 = 月额度 20%、周窗 = 月额度 50%（周一 00:00 UTC 重置）、月额度随付费周期重置。
+       * 百分比按官方口径：各模型 used/quota 相加、封顶 100%。
+       */
+      const limitChannels = usage && Array.isArray(usage.limitWindows) ? usage.limitWindows : []
+      const limitsBody = [
+        limitChannels.length === 0
+          ? h(
+              'div',
+              { className: 'ac-price-empty' },
+              '这台机器上还没有「按时间窗限额」的渠道。',
+              h('br'),
+              '典型是 OpenCode Go 这类额度池订阅：要在「接入情况」里把它设成「额度池订阅」并填好每模型额度，这里才会出窗口。',
+            )
+          : h(
+              'div',
+              { className: 'ac-note', style: { marginTop: '14px' } },
+              '只列真的有窗口限额的渠道（目前按官方规则算 OpenCode Go：5 小时 = 月额度 20%，每周 = 50%，月额度随付费周期重置）。',
+              '数字来自本机会话日志逐条调用 × 官方额度表，不是官方实时接口 —— 官方 /inference/go/v1/usage 要 Go 的 API key，插件暂未接。',
+            ),
+
+        ...limitChannels.map((channel) =>
+          h(
+            'section',
+            { className: 'ac-group', key: channel.provider },
+            h(
+              'div',
+              { className: 'ac-group-head' },
+              h('div', { className: 'ac-group-title' }, channel.label),
+              h('div', { className: 'ac-group-count' }, channel.source || ''),
+            ),
+            h(
+              'div',
+              { className: 'ac-limit-windows' },
+              channel.windows.map((w) => {
+                const tone = w.usedPct >= w.limitPct ? 'over' : w.usedPct >= w.limitPct * 0.8 ? 'high' : 'ok'
+                return h(
+                  'div',
+                  { className: 'ac-limit-card', key: w.key, 'data-tone': tone },
+                  h(
+                    'div',
+                    { className: 'ac-limit-head' },
+                    h('span', { className: 'ac-limit-label' }, w.label),
+                    h('span', { className: 'ac-limit-pct' }, h('b', null, String(w.usedPct) + '%'), ' / ' + String(w.limitPct) + '%'),
+                  ),
+                  h(
+                    'div',
+                    { className: 'ac-limit-bar' },
+                    h('i', { style: { width: Math.min(100, w.limitPct > 0 ? (w.usedPct / w.limitPct) * 100 : 0) + '%' } }),
+                  ),
+                  h(
+                    'div',
+                    { className: 'ac-limit-meta' },
+                    '还剩 ' + String(Math.max(0, Number((w.limitPct - w.usedPct).toFixed(2)))) + '%',
+                    w.resetsAt ? ' · 重置 ' + String(w.resetsAt).replace('T', ' ').slice(0, 16) + 'Z' : '',
+                  ),
+                  w.note ? h('div', { className: 'ac-limit-note' }, w.note) : null,
+                )
+              }),
+            ),
+            Array.isArray(channel.models) && channel.models.filter((m) => m.usedUSD > 0).length > 0
+              ? h(
+                  'details',
+                  { className: 'ac-limit-detail' },
+                  h('summary', null, '按模型看已用额度（' + channel.models.filter((m) => m.usedUSD > 0).length + ' 个有用量）'),
+                  h(
+                    'div',
+                    { className: 'ac-usage', style: { marginTop: '8px' } },
+                    channel.models
+                      .filter((m) => m.usedUSD > 0)
+                      .slice(0, 20)
+                      .map((m) =>
+                        h(
+                          'div',
+                          { className: 'ac-usage-row', key: m.model },
+                          h('span', { className: 'ac-usage-model' }, m.model),
+                          h('span', { className: 'ac-usage-num' }, fmtMoney(m.usedUSD, 'USD') + ' / ' + fmtMoney(m.quota, 'USD')),
+                          h('span', { className: 'ac-usage-pct' }, String(m.usedPct) + '%'),
+                        ),
+                      ),
+                  ),
+                )
+              : null,
+          ),
+        ),
+      ]
+
 
       return h(
         'div',
@@ -6252,7 +6472,7 @@ window.__ModuleLoader__.load({
                   onClick: () =>
                     view === 'dsh'
                       ? reloadDsh()
-                      : view === 'usage'
+                      : view === 'usage' || view === 'limits'
                         ? reloadDsh(usageWindow)
                         : doRefresh(false, view !== 'credits'),
                 },
@@ -6268,7 +6488,7 @@ window.__ModuleLoader__.load({
                       ? '立即核对订阅'
                       : view === 'dsh'
                         ? '重新读接入'
-                        : view === 'usage'
+                        : view === 'usage' || view === 'limits'
                           ? '重新算用量'
                           : '立即巡检',
               ),
@@ -6297,7 +6517,9 @@ window.__ModuleLoader__.load({
                 ? dshBody
                 : view === 'usage'
                   ? usageBody
-                  : plansBody,
+                  : view === 'limits'
+                    ? limitsBody
+                    : plansBody,
 
           h(
             'div',
@@ -6311,6 +6533,8 @@ window.__ModuleLoader__.load({
                     ? '这一栏不存任何东西，读的全是宿主当下的活状态；改接入去「设置 → 模型」，这里只负责告诉你现在接了什么。'
                     : view === 'usage'
                       ? '数字来自本机会话日志（每条回复自己记的 token 数），金额按各家官网标价折算 —— 是「等价金额」，不是账单。'
+                      : view === 'limits'
+                        ? '窗口进度按官方规则从本机日志算（5 小时 = 月额度 20%、周 = 50%、月随周期）；官方实时接口要 Go 的 API key，暂未接。'
                       : '订阅价是人工核对的快照，不会自动爬取；每天自动核对的是各官网订阅页能不能打开，额度和权益以「去订阅」页面为准。'),
           ),
         ),
