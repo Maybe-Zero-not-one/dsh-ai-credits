@@ -6385,7 +6385,18 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'ac-limit-head' },
                     h('span', { className: 'ac-limit-label' }, w.label),
-                    h('span', { className: 'ac-limit-pct' }, h('b', null, String(w.usedPct) + '%'), ' / ' + String(w.limitPct) + '%'),
+                    h(
+                      'span',
+                      { className: 'ac-limit-pct' },
+                      w.unit === 'AFP'
+                        ? h(
+                            'span',
+                            null,
+                            h('b', null, String(Number(w.used).toFixed(0))),
+                            ' / ' + String(w.limit) + ' AFP（' + String(w.usedPct) + '%）',
+                          )
+                        : h('span', null, h('b', null, String(w.usedPct) + '%'), ' / ' + String(w.limitPct) + '%'),
+                    ),
                   ),
                   h(
                     'div',
@@ -6402,11 +6413,11 @@ window.__ModuleLoader__.load({
                 )
               }),
             ),
-            Array.isArray(channel.models) && channel.models.filter((m) => m.usedUSD > 0).length > 0
+            Array.isArray(channel.models) && channel.models.filter((m) => (m.usedUSD !== null && m.usedUSD > 0) || (m.afp !== undefined && m.afp > 0)).length > 0
               ? h(
                   'details',
                   { className: 'ac-limit-detail' },
-                  h('summary', null, '按模型看已用额度（' + channel.models.filter((m) => m.usedUSD > 0).length + ' 个有用量）'),
+                  h('summary', null, '按模型看已用额度（' + channel.models.filter((m) => (m.usedUSD !== null && m.usedUSD > 0) || (m.afp !== undefined && m.afp > 0)).length + ' 个有用量）'),
                   h(
                     'div',
                     { className: 'ac-usage', style: { marginTop: '8px' } },
@@ -6418,8 +6429,18 @@ window.__ModuleLoader__.load({
                           'div',
                           { className: 'ac-usage-row', key: m.model },
                           h('span', { className: 'ac-usage-model' }, m.model),
-                          h('span', { className: 'ac-usage-num' }, fmtMoney(m.usedUSD, 'USD') + ' / ' + fmtMoney(m.quota, 'USD')),
-                          h('span', { className: 'ac-usage-pct' }, String(m.usedPct) + '%'),
+                          h(
+                            'span',
+                            { className: 'ac-usage-num' },
+                            m.afp !== undefined && m.afp !== null
+                              ? String(Number(m.afp).toFixed(2)) + ' AFP'
+                              : fmtMoney(m.usedUSD, 'USD') + ' / ' + fmtMoney(m.quota, 'USD'),
+                          ),
+                          h(
+                            'span',
+                            { className: 'ac-usage-pct' },
+                            m.usedPct === null || m.usedPct === undefined ? '' : String(m.usedPct) + '%',
+                          ),
                         ),
                       ),
                   ),

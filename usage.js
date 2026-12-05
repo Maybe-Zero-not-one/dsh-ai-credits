@@ -25,6 +25,7 @@ import { promisify } from 'node:util'
 
 import { PRICE_PROVIDERS } from './prices.js'
 import { PROVIDER_KEY_MAP } from './official-usage.js'
+import { afpText, afpImage, afpVideo, afpQuotaOf, AFP_DEFAULT_CACHE_FACTOR, AFP_DOC_AT, normalizeAfpModel } from './afp.js'
 import { goUsageUSD, goModelLimit, goModelPrice, buildGoPool, OPENCODE_GO_SNAPSHOT_AT, OPENCODE_GO_SOURCE, isGoPeakAt, goPeakRule, goPeakNote } from './opencode-go.js'
 import { cnTiersOf, cnTierById, billingClassOfTerm, CN_TIERS_SNAPSHOT_AT } from './cn-tiers.js'
 import { CODING_PLANS, PLAN_SNAPSHOT_AT } from './plans.js'
@@ -1407,7 +1408,7 @@ function normalizeOverrideEntry(value) {
       mode: value, estimate: value === 'estimate', monthlyCNY: null, planType: null,
       subscribedAt: null, promoNote: null, termMonths: null, paidTotal: null, paidCurrency: null,
       basePrice: null, baseCurrency: null, quotaPools: null, planTier: null,
-      autoRenew: null, accountPlan: null, accountSyncedAt: null, gifts: null, accountEntries: null,
+      autoRenew: null, accountPlan: null, accountSyncedAt: null, gifts: null, accountEntries: null, afpQuota: null,
     }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -1506,17 +1507,28 @@ function normalizeOverrideEntry(value) {
     }
     if (n > 0) accountEntries = out
   }
+  /**
+   * AFP 窗口额度覆盖（2.7.13）：火山 Agent Plan 的 5 小时 / 周 / 月三个分母。
+   * 不填就按套餐档位取默认（Small 2000 / 7000 / 20000）。
+   * 形如 { fiveHour: 2000, week: 7000, month: 20000 }
+   */
+  let afpQuota = null
+  if (value.afpQuota && typeof value.afpQuota === 'object' && !Array.isArray(value.afpQuota)) {
+    const pick = (k) => (Number.isFinite(Number(value.afpQuota[k])) && Number(value.afpQuota[k]) > 0 ? Number(value.afpQuota[k]) : null)
+    const q = { fiveHour: pick('fiveHour'), week: pick('week'), month: pick('month') }
+    if (q.fiveHour !== null || q.week !== null || q.month !== null) afpQuota = q
+  }
   const empty =
     mode === null && estimate === false && monthlyCNY === null && planType === null &&
     subscribedAt === null && promoNote === null && termMonths === null && paidTotal === null &&
     basePrice === null && quotaPools === null && planTier === null &&
     autoRenew === null && accountPlan === null && accountSyncedAt === null && gifts === null &&
-    accountEntries === null
+    accountEntries === null && afpQuota === null
   if (empty) return null
   return {
     mode, estimate, monthlyCNY, planType, subscribedAt, promoNote,
     termMonths, paidTotal, paidCurrency, basePrice, baseCurrency, quotaPools, planTier,
-    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries,
+    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries, afpQuota,
   }
 }
 
@@ -1629,6 +1641,11 @@ function billingRules(overrides) {
         baseCurrency: entry.baseCurrency,
         pools: entry.quotaPools.slice(),
       }
+    },
+    /** AFP 三个窗口的额度覆盖（2.7.13）：没填 null，调用方按档位取默认 */
+    afpQuota: (provider) => {
+      const entry = entryOf(provider)
+      return entry === null || entry.afpQuota === undefined ? null : entry.afpQuota
     },
     /** 选定的官方档位 id（2.7.4），没选 null */
     planTier: (provider) => {
@@ -2303,8 +2320,10 @@ export async function collectUsage(ctx, options) {
   const limitWindows = (() => {
     const out = []
     const goPool = billing.quotaPool ? billing.quotaPool('opencode-go') : null
-    if (goPool === null || !Array.isArray(goPool.pools) || goPool.pools.length === 0) return out
     const nowMs = Date.now()
+    if (goPool === null || !Array.isArray(goPool.pools) || goPool.pools.length === 0) {
+      // 没有额度池配置就跳过 OpenCode 那段，下面还有火山 AFP 要算
+    }
     // 周一 00:00 UTC（今天往前找最近的周一）
     const now = new Date(nowMs)
     const dayUtc = now.getUTCDay() // 0=周日
@@ -2377,16 +2396,116 @@ export async function collectUsage(ctx, options) {
       }
     })
 
-    out.push({
-      provider: 'opencode-go',
-      label: 'OpenCode Go',
-      kind: 'quota-pool',
-      currency: goPool.baseCurrency || 'USD',
-      windows,
-      // 这个窗口里各模型吃掉的额度（月窗口才有意义，给展开明细用）
-      models: detail.filter((d) => d.usedUSD > 0 || d.quota > 0).slice(0, 40),
-      source: '本机会话日志 × 官方额度表',
-    })
+    if (goPool !== null) {
+      out.push({
+        provider: 'opencode-go',
+        label: 'OpenCode Go',
+        kind: 'quota-pool',
+        unit: 'USD',
+        currency: goPool.baseCurrency || 'USD',
+        windows,
+        // 这个窗口里各模型吃掉的额度（月窗口才有意义，给展开明细用）
+        models: detail.filter((d) => d.usedUSD > 0 || d.quota > 0).slice(0, 40),
+        source: '本机会话日志 × 官方额度表',
+      })
+    }
+
+    /**
+     * 火山方舟 Agent Plan：AFP（Agent 燃料值）三层窗口（2.7.13）。
+     *
+     * 官方规则（2026-12-03 文档）：
+     *   文本 AFP =（输入 token × 输入系数 + 输出 token × 输出系数）/ 10,000
+     *   图片 AFP = Σ 输出图张数 × 该档系数（pro 按像素分 150/300，flash 60）
+     *   视频 AFP = token / 10,000 × 系数（按分辨率与是否含视频输入）
+     * 窗口：5 小时滚动、每周一 00:00（本地）重置、月随订阅周期。
+     * 额度按套餐档位（Small 2000 / 7000 / 20000），可在 billing.json 用 afpQuota 覆盖。
+     */
+    const AFP_PROVIDER = 'ark-agent-plan-cn'
+    const afpCalls = []
+    const afpImages = []
+    for (const { scanned } of ordered) {
+      for (const row of scanned.rows || []) {
+        if (row.provider !== AFP_PROVIDER) continue
+        const afp = afpText(row.model, { input: row.input, output: row.output, cacheRead: row.cacheRead })
+        if (afp === null) continue
+        afpCalls.push({ at: row.at, model: row.model, afp })
+      }
+    }
+    // 图片有两处来源：会话日志里的工具结果（scanned.media）+ 面板账本（mediaLedger.images）。
+    // 只算 Agent Plan 那条通道 —— 后付费 /api/v3 出的图不吃 AFP。
+    const pushImage = (rec) => {
+      if (!rec || rec.kind !== 'img') return
+      const provider = String(rec.provider || '')
+      if (!provider.includes('Agent Plan')) return
+      const afp = afpImage(rec.model, 1, null)
+      if (afp === null) return
+      afpImages.push({ at: rec.at, model: rec.model, afp })
+    }
+    for (const { scanned } of ordered) for (const rec of scanned.media || []) pushImage(rec)
+    for (const rec of mediaLedger.images || []) pushImage(rec)
+    if (afpCalls.length > 0 || afpImages.length > 0) {
+      const period = subscriptionPeriod(billing.subscribedAt(AFP_PROVIDER), nowMs, billing.termMonths(AFP_PROVIDER), billing.autoRenew(AFP_PROVIDER))
+      const startMs = period ? Date.parse(period.periodStart + 'T00:00:00') : NaN
+      const monthFrom = Number.isFinite(startMs) ? startMs : nowMs - 30 * 86400 * 1000
+      const endMs = period ? Date.parse(period.expiresAt + 'T00:00:00') : NaN
+      const monthTo = Number.isFinite(endMs) ? endMs + 86400 * 1000 : null
+      const weekStart = (() => {
+        const d = new Date(nowMs)
+        const day = (d.getDay() + 6) % 7 // 周一=0
+        const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day, 0, 0, 0, 0)
+        return monday.getTime()
+      })()
+      const fallbackQuota = afpQuotaOf(billing.planTier ? billing.planTier(AFP_PROVIDER) : null)
+      const custom = billing.afpQuota ? billing.afpQuota(AFP_PROVIDER) : null
+      const quota = {
+        fiveHour: custom && custom.fiveHour ? custom.fiveHour : fallbackQuota.fiveHour,
+        week: custom && custom.week ? custom.week : fallbackQuota.week,
+        month: custom && custom.month ? custom.month : fallbackQuota.month,
+      }
+      const spans = [
+        { key: 'rolling5h', label: '近 5 小时', since: nowMs - 5 * 3600 * 1000, limit: quota.fiveHour, resetsAt: nowMs + 5 * 3600 * 1000, note: '官方窗口：从首次使用起 5 小时' },
+        { key: 'week', label: '本周（周一 00:00 起）', since: weekStart, limit: quota.week, resetsAt: weekStart + 7 * 86400 * 1000, note: '官方窗口：每周重置' },
+        { key: 'month', label: '本月', since: monthFrom, limit: quota.month, resetsAt: monthTo, note: '官方窗口：随套餐周期重置' },
+      ]
+      const all = [...afpCalls, ...afpImages]
+      const windows = spans.map((s) => {
+        const used = all.filter((x) => x.at >= s.since).reduce((sum, x) => sum + x.afp, 0)
+        const usedPct = s.limit > 0 ? Number(Math.min(100, (used / s.limit) * 100).toFixed(2)) : 0
+        return {
+          key: s.key,
+          label: s.label,
+          limitPct: 100,
+          usedPct,
+          leftPct: Number((100 - usedPct).toFixed(2)),
+          full: usedPct >= 100,
+          since: s.since,
+          resetsAt: s.resetsAt ? new Date(s.resetsAt).toISOString() : null,
+          // AFP 是绝对量，跟 OpenCode 那种「占月额度百分比」不一样，把绝对值也带上
+          used,
+          limit: s.limit,
+          unit: 'AFP',
+          note: s.note,
+        }
+      })
+      const byModel = new Map()
+      for (const x of all) {
+        if (x.at < monthFrom) continue
+        const key = normalizeAfpModel(x.model) || x.model
+        const cur = byModel.get(key) || { model: key, afp: 0 }
+        cur.afp += x.afp
+        byModel.set(key, cur)
+      }
+      out.push({
+        provider: AFP_PROVIDER,
+        label: '火山方舟 Agent Plan',
+        kind: 'afp',
+        unit: 'AFP',
+        windows,
+        models: [...byModel.values()].sort((a, b) => b.afp - a.afp).map((m) => ({ model: m.model, usedUSD: null, afp: Number(m.afp.toFixed(3)), quota: null, usedPct: null })),
+        source: '本机会话日志 + 面板图片账 × 官方 AFP 系数（' + AFP_DOC_AT + '）',
+        cacheFactor: AFP_DEFAULT_CACHE_FACTOR,
+      })
+    }
     return out
   })()
 
