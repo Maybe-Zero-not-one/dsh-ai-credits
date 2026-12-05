@@ -1067,6 +1067,17 @@ window.__ModuleLoader__.load({
 .ac-limit-detail { margin-top: 10px; font-size: 11.5px; }
 .ac-limit-detail summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
 .ac-limit-detail summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-limit-src { margin-right: 4px; font-size: 9px; padding: 0 4px; border-radius: 4px; vertical-align: 1px;
+  font-weight: 650; color: var(--dsw-alias-state-ok-primary, #3aa76d);
+  background: color-mix(in srgb, var(--dsw-alias-state-ok-primary, #3aa76d) 18%, transparent); }
+.ac-afp-sync { margin-top: 9px; font-size: 11.5px; }
+.ac-afp-sync summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-afp-sync summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-afp-fields { margin-top: 8px; display: flex; align-items: flex-end; gap: 9px; flex-wrap: wrap; }
+.ac-afp-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px;
+  color: var(--dsw-alias-label-secondary, #8a8f98); }
+.ac-afp-field input { width: 110px; padding: 5px 7px; border-radius: 7px; font-family: inherit; font-size: 12px;
+  border: 1px solid var(--dsw-alias-border-l2, #e6e8ec); background: var(--dsw-alias-bg-l1, #fff); color: inherit; }
 /* ---- 用量花费 ---- */
 .ac-spend { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;
   margin-top: 14px; }
@@ -1387,6 +1398,8 @@ window.__ModuleLoader__.load({
       const [giftDraft, setGiftDraft] = React.useState({})
       // 多账户设置选择（2.7.7）：{ 线路id: 账户id }，null/缺省 = 整条渠道
       const [accountEdit, setAccountEdit] = React.useState({})
+      // 官方 AFP 读数草稿（2.7.14）：{ 渠道id: { fiveHour, week, month } }
+      const [afpDraft, setAfpDraft] = React.useState({})
 
       const load = React.useCallback(async () => {
         try {
@@ -6392,6 +6405,7 @@ window.__ModuleLoader__.load({
                         ? h(
                             'span',
                             null,
+                            w.official ? h('span', { className: 'ac-limit-src' }, '官方') : null,
                             h('b', null, String(Number(w.used).toFixed(0))),
                             ' / ' + String(w.limit) + ' AFP（' + String(w.usedPct) + '%）',
                           )
@@ -6409,6 +6423,16 @@ window.__ModuleLoader__.load({
                     '还剩 ' + String(Math.max(0, Number((w.limitPct - w.usedPct).toFixed(2)))) + '%',
                     w.resetsAt ? ' · 重置 ' + String(w.resetsAt).replace('T', ' ').slice(0, 16) + 'Z' : '',
                   ),
+                  w.unit === 'AFP' && w.estimatedUsed !== undefined && w.estimatedUsed !== null
+                    ? h(
+                        'div',
+                        { className: 'ac-limit-note' },
+                        w.official
+                          ? '官方读数 · 本地按日志估算 ' + String(Number(w.estimatedUsed).toFixed(0)) + ' AFP' +
+                            ' —— 差额典型来自：套餐用尽后转「超额后付费」的那部分不消耗 AFP、面板多点/漏点的图'
+                          : '本地估算（本机日志 × 官方系数）—— 官方值可在下面「同步官方读数」里粘一次。',
+                      )
+                    : null,
                   w.note ? h('div', { className: 'ac-limit-note' }, w.note) : null,
                 )
               }),
@@ -6446,6 +6470,75 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : null,
+            // 官方读数同步（2.7.14）：控制台的 AFP 只走登录态接口，插件拿不到，留一条人工通道
+            (() => {
+              const key = 'afp:' + channel.provider
+              const draft = afpDraft[channel.provider] || {}
+              const save = async () => {
+                const num = (v) => {
+                  const t = String(v === undefined || v === null ? '' : v).trim()
+                  if (t === '') return null
+                  const n = Number(t)
+                  return Number.isFinite(n) && n >= 0 ? n : null
+                }
+                const patch = {
+                  afpOfficial: {
+                    fiveHour: num(draft.fiveHour),
+                    week: num(draft.week),
+                    month: num(draft.month),
+                    fiveHourReset: draft.fiveHourReset || null,
+                    weekReset: draft.weekReset || null,
+                    monthReset: draft.monthReset || null,
+                    at: Date.now(),
+                  },
+                }
+                await setBilling(channel.provider, patch)
+                setAfpDraft((prev) => ({ ...prev, [channel.provider]: {} }))
+              }
+              const field = (k, label, placeholder) =>
+                h(
+                  'label',
+                  { className: 'ac-afp-field', key: k },
+                  h('span', null, label),
+                  h('input', {
+                    type: 'number',
+                    step: '0.0001',
+                    min: '0',
+                    placeholder,
+                    defaultValue:
+                      channel.officialAt !== null && channel.windows
+                        ? (channel.windows.find((w) => w.key === k) || {}).used
+                        : undefined,
+                    onChange: (event) =>
+                      setAfpDraft((prev) => ({
+                        ...prev,
+                        [channel.provider]: { ...(prev[channel.provider] || {}), [k]: event.target.value },
+                      })),
+                  }),
+                )
+              return h(
+                'details',
+                { className: 'ac-afp-sync', key },
+                h('summary', null, channel.official ? '官方读数已同步 · 改一次' : '同步官方读数（控制台抄过来）'),
+                h(
+                  'div',
+                  { className: 'ac-afp-fields' },
+                  field('fiveHour', '近 5 小时', '0.0029'),
+                  field('week', '近一周', '0.36'),
+                  field('month', '近一月', '16515.4'),
+                  h(
+                    'button',
+                    { type: 'button', className: 'ac-btn', onClick: save, disabled: billingBusy === channel.provider },
+                    billingBusy === channel.provider ? '保存中…' : '保存官方读数',
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'ac-limit-note' },
+                  '三个数在控制台「Agent Plan → Agent 燃料值(AFP)用量」里。插件不读控制台登录态，AK·SK 调 GetAgentPlanAFPUsage 是 403，所以只能人工同步；同步后以官方为准，本地估算只用来提示漂移。',
+                ),
+              )
+            })(),
           ),
         ),
       ]

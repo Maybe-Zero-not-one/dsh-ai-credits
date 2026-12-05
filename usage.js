@@ -1518,17 +1518,41 @@ function normalizeOverrideEntry(value) {
     const q = { fiveHour: pick('fiveHour'), week: pick('week'), month: pick('month') }
     if (q.fiveHour !== null || q.week !== null || q.month !== null) afpQuota = q
   }
+  /**
+   * 官方 AFP 读数（2.7.14）。
+   *
+   * 控制台的 AFP 只走 TOP 接口 `GetAgentPlanAFPUsage`（要控制台登录态 / CSRF，
+   * 用 AK·SK 调是 403，用 Agent Plan 的 API key 也没有对应端点），插件拿不到。
+   * 所以留一条「人工同步」通道：把控制台那三个数粘进来，界面就以官方为准，
+   * 本地估算退居次要位置（仍会算，用来提示漂移）。
+   * 形如 { fiveHour, week, month, fiveHourReset, weekReset, monthReset, at }
+   */
+  let afpOfficial = null
+  if (value.afpOfficial && typeof value.afpOfficial === 'object' && !Array.isArray(value.afpOfficial)) {
+    const num = (k) => (Number.isFinite(Number(value.afpOfficial[k])) && Number(value.afpOfficial[k]) >= 0 ? Number(value.afpOfficial[k]) : null)
+    const iso = (k) => (typeof value.afpOfficial[k] === 'string' && value.afpOfficial[k] !== '' ? value.afpOfficial[k] : null)
+    const o = {
+      fiveHour: num('fiveHour'),
+      week: num('week'),
+      month: num('month'),
+      fiveHourReset: iso('fiveHourReset'),
+      weekReset: iso('weekReset'),
+      monthReset: iso('monthReset'),
+      at: Number.isFinite(Number(value.afpOfficial.at)) && Number(value.afpOfficial.at) > 0 ? Number(value.afpOfficial.at) : null,
+    }
+    if (o.fiveHour !== null || o.week !== null || o.month !== null) afpOfficial = o
+  }
   const empty =
     mode === null && estimate === false && monthlyCNY === null && planType === null &&
     subscribedAt === null && promoNote === null && termMonths === null && paidTotal === null &&
     basePrice === null && quotaPools === null && planTier === null &&
     autoRenew === null && accountPlan === null && accountSyncedAt === null && gifts === null &&
-    accountEntries === null && afpQuota === null
+    accountEntries === null && afpQuota === null && afpOfficial === null
   if (empty) return null
   return {
     mode, estimate, monthlyCNY, planType, subscribedAt, promoNote,
     termMonths, paidTotal, paidCurrency, basePrice, baseCurrency, quotaPools, planTier,
-    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries, afpQuota,
+    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries, afpQuota, afpOfficial,
   }
 }
 
@@ -1646,6 +1670,11 @@ function billingRules(overrides) {
     afpQuota: (provider) => {
       const entry = entryOf(provider)
       return entry === null || entry.afpQuota === undefined ? null : entry.afpQuota
+    },
+    /** 官方 AFP 读数（2.7.14）：控制台里那三个数，人工同步进来的；没填 null */
+    afpOfficial: (provider) => {
+      const entry = entryOf(provider)
+      return entry === null || entry.afpOfficial === undefined ? null : entry.afpOfficial
     },
     /** 选定的官方档位 id（2.7.4），没选 null */
     planTier: (provider) => {
@@ -1795,6 +1824,10 @@ export function describeBilling(overrides) {
     giftTotals: (provider) => giftTotals(rules.gifts(provider)),
     /** 逐账户设置（2.7.7） */
     accountEntries: (provider) => rules.accountEntries(provider),
+    /** AFP 三个窗口的分母覆盖（2.7.13）：没填 null */
+    afpQuota: (provider) => rules.afpQuota(provider),
+    /** 官方 AFP 读数（2.7.14）：人工从控制台同步进来的三个数 */
+    afpOfficial: (provider) => rules.afpOfficial(provider),
     /** 本地 CLI agent 的本机登录态（2.7.2）；不是这类线路返回 null */
     localCli: (provider) => {
       if (!isLocalCliAgent(provider)) return null
@@ -2468,9 +2501,31 @@ export async function collectUsage(ctx, options) {
         { key: 'month', label: '本月', since: monthFrom, limit: quota.month, resetsAt: monthTo, note: '官方窗口：随套餐周期重置' },
       ]
       const all = [...afpCalls, ...afpImages]
+      /**
+       * 官方读数优先（2.7.14）。
+       *
+       * 本地方案只能「按系数估」——实测（12-05）比控制台少约 19%，两个原因都在
+       * 我们看不见的那一侧：① 套餐额度用尽后转「超额后付费」的那部分不消耗 AFP，
+       * 而日志里分不出来；② 图片张数面板账本本身会漏（一请求多图时只记一个文件名）。
+       * 所以：填了 afpOfficial 就以官方为准，本地估算同时保留，界面上并排显示差值。
+       */
+      const official = billing.afpOfficial ? billing.afpOfficial(AFP_PROVIDER) : null
       const windows = spans.map((s) => {
-        const used = all.filter((x) => x.at >= s.since).reduce((sum, x) => sum + x.afp, 0)
+        const estUsed = all.filter((x) => x.at >= s.since).reduce((sum, x) => sum + x.afp, 0)
+        // 官方对象里的键是 fiveHour / week / month，窗口键是 rolling5h / week / month
+        const officialKey = s.key === 'rolling5h' ? 'fiveHour' : s.key
+        const officialUsed = official !== null && Number.isFinite(official[officialKey]) ? official[officialKey] : null
+        const officialReset =
+          official === null
+            ? null
+            : s.key === 'rolling5h'
+              ? official.fiveHourReset
+              : s.key === 'week'
+                ? official.weekReset
+                : official.monthReset
+        const used = officialUsed !== null ? officialUsed : estUsed
         const usedPct = s.limit > 0 ? Number(Math.min(100, (used / s.limit) * 100).toFixed(2)) : 0
+        const resetsAtMs = officialReset ? Date.parse(officialReset) : s.resetsAt
         return {
           key: s.key,
           label: s.label,
@@ -2479,11 +2534,18 @@ export async function collectUsage(ctx, options) {
           leftPct: Number((100 - usedPct).toFixed(2)),
           full: usedPct >= 100,
           since: s.since,
-          resetsAt: s.resetsAt ? new Date(s.resetsAt).toISOString() : null,
+          resetsAt: Number.isFinite(resetsAtMs) ? new Date(resetsAtMs).toISOString() : null,
           // AFP 是绝对量，跟 OpenCode 那种「占月额度百分比」不一样，把绝对值也带上
           used,
           limit: s.limit,
           unit: 'AFP',
+          // 官方读数 / 本地估算两条都给出来，界面标清楚哪个是哪个
+          official: officialUsed !== null,
+          estimatedUsed: Number(estUsed.toFixed(3)),
+          drift:
+            officialUsed !== null && estUsed > 0
+              ? Number((((officialUsed - estUsed) / estUsed) * 100).toFixed(1))
+              : null,
           note: s.note,
         }
       })
@@ -2502,7 +2564,12 @@ export async function collectUsage(ctx, options) {
         unit: 'AFP',
         windows,
         models: [...byModel.values()].sort((a, b) => b.afp - a.afp).map((m) => ({ model: m.model, usedUSD: null, afp: Number(m.afp.toFixed(3)), quota: null, usedPct: null })),
-        source: '本机会话日志 + 面板图片账 × 官方 AFP 系数（' + AFP_DOC_AT + '）',
+        source:
+          official !== null
+            ? '官方读数（控制台人工同步 · ' + (official.at ? new Date(official.at).toISOString().slice(0, 16).replace('T', ' ') : '时间未知') + '）· 本地估算同时保留'
+            : '本机会话日志 + 面板图片账 × 官方 AFP 系数（' + AFP_DOC_AT + '）',
+        official: official !== null,
+        officialAt: official !== null ? official.at : null,
         cacheFactor: AFP_DEFAULT_CACHE_FACTOR,
       })
     }

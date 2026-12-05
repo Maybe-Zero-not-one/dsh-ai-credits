@@ -162,17 +162,43 @@ function normalizeBillingEntry(value) {
     }
     if (n > 0) accountEntries = out
   }
+  /**
+   * AFP：额度分母覆盖（2.7.13）+ 官方读数（2.7.14）。
+   * ⚠ 这里和 usage.js 的 normalizeOverrideEntry 是**镜像**，字段必须两边同步加，
+   * 否则出现「落盘有、读回没有」（坑 #36：加字段要改五处）。
+   */
+  let afpQuota = null
+  if (value.afpQuota && typeof value.afpQuota === 'object' && !Array.isArray(value.afpQuota)) {
+    const pick = (k) => (Number.isFinite(Number(value.afpQuota[k])) && Number(value.afpQuota[k]) > 0 ? Number(value.afpQuota[k]) : null)
+    const q = { fiveHour: pick('fiveHour'), week: pick('week'), month: pick('month') }
+    if (q.fiveHour !== null || q.week !== null || q.month !== null) afpQuota = q
+  }
+  let afpOfficial = null
+  if (value.afpOfficial && typeof value.afpOfficial === 'object' && !Array.isArray(value.afpOfficial)) {
+    const num = (k) => (Number.isFinite(Number(value.afpOfficial[k])) && Number(value.afpOfficial[k]) >= 0 ? Number(value.afpOfficial[k]) : null)
+    const iso = (k) => (typeof value.afpOfficial[k] === 'string' && value.afpOfficial[k] !== '' ? value.afpOfficial[k] : null)
+    const o = {
+      fiveHour: num('fiveHour'),
+      week: num('week'),
+      month: num('month'),
+      fiveHourReset: iso('fiveHourReset'),
+      weekReset: iso('weekReset'),
+      monthReset: iso('monthReset'),
+      at: Number.isFinite(Number(value.afpOfficial.at)) && Number(value.afpOfficial.at) > 0 ? Number(value.afpOfficial.at) : null,
+    }
+    if (o.fiveHour !== null || o.week !== null || o.month !== null) afpOfficial = o
+  }
   const empty =
     mode === null && estimate === false && monthlyCNY === null && planType === null &&
     subscribedAt === null && promoNote === null && termMonths === null && paidTotal === null &&
     basePrice === null && quotaPools === null && planTier === null &&
     autoRenew === null && accountPlan === null && accountSyncedAt === null && gifts === null &&
-    accountEntries === null
+    accountEntries === null && afpQuota === null && afpOfficial === null
   if (empty) return null
   return {
     mode, estimate, monthlyCNY, planType, subscribedAt, promoNote,
     termMonths, paidTotal, paidCurrency, basePrice, baseCurrency, quotaPools, planTier,
-    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries,
+    autoRenew, accountPlan, accountSyncedAt, gifts, accountEntries, afpQuota, afpOfficial,
   }
 }
 
@@ -224,6 +250,8 @@ function saveBillingOverrides(overrides) {
     if (entry.accountSyncedAt !== null && entry.accountSyncedAt !== undefined) value.accountSyncedAt = entry.accountSyncedAt
     if (Array.isArray(entry.gifts) && entry.gifts.length > 0) value.gifts = entry.gifts
     if (entry.accountEntries && typeof entry.accountEntries === 'object') value.accountEntries = entry.accountEntries
+    if (entry.afpQuota && typeof entry.afpQuota === 'object') value.afpQuota = entry.afpQuota
+    if (entry.afpOfficial && typeof entry.afpOfficial === 'object') value.afpOfficial = entry.afpOfficial
     if (Object.keys(value).length > 0) compact[provider] = value
   }
   const tmp = BILLING_FILE + '.' + process.pid + '.' + Date.now() + '.tmp'
@@ -1995,6 +2023,23 @@ export function apply(ctx, config) {
             }
           }
         }
+        // AFP 窗口额度（2.7.13）与官方读数（2.7.14）：火山 Agent Plan 专用。
+        // afpQuota   = 覆盖三个分母 { fiveHour, week, month }，不填按套餐档位取默认
+        // afpOfficial= 从控制台抄来的三个已用值 { fiveHour, week, month, …Reset, at }
+        const afpQuota = parsed.afpQuota
+        if (afpQuota !== undefined && afpQuota !== null) {
+          if (typeof afpQuota !== 'object' || Array.isArray(afpQuota)) {
+            sendJson(res, 400, { ok: false, error: 'afpQuota 要对象 { fiveHour, week, month }，或 null' })
+            return
+          }
+        }
+        const afpOfficial = parsed.afpOfficial
+        if (afpOfficial !== undefined && afpOfficial !== null) {
+          if (typeof afpOfficial !== 'object' || Array.isArray(afpOfficial)) {
+            sendJson(res, 400, { ok: false, error: 'afpOfficial 要对象 { fiveHour, week, month, …Reset, at }，或 null' })
+            return
+          }
+        }
         try {
           const overrides = loadBillingOverrides()
           const current = overrides[provider] || {}
@@ -2017,6 +2062,8 @@ export function apply(ctx, config) {
             accountSyncedAt: current.accountSyncedAt === undefined ? null : current.accountSyncedAt,
             gifts: current.gifts === undefined ? null : current.gifts,
             accountEntries: current.accountEntries === undefined ? null : current.accountEntries,
+            afpQuota: current.afpQuota === undefined ? null : current.afpQuota,
+            afpOfficial: current.afpOfficial === undefined ? null : current.afpOfficial,
           }
           if (touchMode) next.mode = mode
           if (estimate !== undefined) next.estimate = estimate
@@ -2084,6 +2131,19 @@ export function apply(ctx, config) {
           if (accountEntries !== undefined) {
             // 整表替换；每个账户的记录在落盘前的 normalizeBillingEntry 里递归归一
             next.accountEntries = accountEntries
+          }
+          if (afpQuota !== undefined) next.afpQuota = afpQuota
+          if (afpOfficial !== undefined) {
+            next.afpOfficial =
+              afpOfficial === null
+                ? null
+                : {
+                    ...afpOfficial,
+                    at:
+                      Number.isFinite(Number(afpOfficial.at)) && Number(afpOfficial.at) > 0
+                        ? Number(afpOfficial.at)
+                        : Date.now(),
+                  }
           }
           // 落盘前归一：accountPlan / accountEntries 里的脏字段在这一步被裁掉；全空就整条删掉
           const normalized = normalizeBillingEntry(next)
