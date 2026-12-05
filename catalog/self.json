@@ -40,6 +40,56 @@
       },
       "versions": [
         {
+          "version": "2.7.15",
+          "publishTimestamp": 1796454628,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.14",
+          "publishTimestamp": 1796454624,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.13",
+          "publishTimestamp": 1796454590,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.12",
+          "publishTimestamp": 1796454521,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.11",
+          "publishTimestamp": 1796454273,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
           "version": "2.7.10",
           "publishTimestamp": 1795940705,
           "source": {
@@ -60,18 +110,8 @@
           }
         },
         {
-          "version": "2.7.8",
-          "publishTimestamp": 1795786123,
-          "source": {
-            "type": "npm"
-          },
-          "engines": {
-            "dsh": ">=0.2.2-rc.1"
-          }
-        },
-        {
-          "version": "2.7.7",
-          "publishTimestamp": 1795787218,
+          "version": "2.7.4",
+          "publishTimestamp": 1795787288,
           "source": {
             "type": "npm"
           },
@@ -100,8 +140,18 @@
           }
         },
         {
-          "version": "2.7.4",
-          "publishTimestamp": 1795787288,
+          "version": "2.7.7",
+          "publishTimestamp": 1795787218,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.2",
+          "publishTimestamp": 1795787214,
           "source": {
             "type": "npm"
           },
@@ -120,8 +170,8 @@
           }
         },
         {
-          "version": "2.7.2",
-          "publishTimestamp": 1795787214,
+          "version": "2.7.8",
+          "publishTimestamp": 1795786123,
           "source": {
             "type": "npm"
           },
@@ -259,7 +309,10 @@
             "dsh": ">=0.2.2-rc.1"
           }
         }
-      ]
+      ],
+      "install": {
+        "spec": "dsh-ai-credits@2.7.15"
+      }
     }
   ]
 }
