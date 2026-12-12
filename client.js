@@ -282,8 +282,10 @@ window.__ModuleLoader__.load({
      * 只用于多账户选中时的展示；线路级记录仍用宿主算好的 period。
      */
     const periodOf = (subscribedAt, termMonths, autoRenew) => {
-      if (typeof subscribedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(subscribedAt)) return null
-      const start = new Date(subscribedAt + 'T00:00:00')
+      // 2.7.18：订阅时间可以带时刻（2026-11-09T14:30），满一个月按那一刻切
+      const raw = typeof subscribedAt === 'string' ? subscribedAt.trim().replace(' ', 'T') : ''
+      if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?)?$/.test(raw)) return null
+      const start = new Date(raw.length === 10 ? raw + 'T00:00:00' : raw)
       if (Number.isNaN(start.getTime())) return null
       const now = new Date()
       if (now < start) return null
@@ -297,7 +299,10 @@ window.__ModuleLoader__.load({
       }
       let idx = 0
       while (idx < 1200 && addMonths((idx + 1) * term) <= now) idx += 1
-      const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      const hasTime = raw.length > 10
+      const fmt = (d) =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` +
+        (hasTime ? ` ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '')
       const termEnd = renew ? addMonths((idx + 1) * term) : addMonths(term)
       return {
         periodIndex: idx + 1,
@@ -3756,12 +3761,18 @@ window.__ModuleLoader__.load({
               { className: 'ac-sub-detail-row' },
               h('span', { className: 'ac-bill-label' }, '首次订阅'),
               h('input', {
-                type: 'date',
+                type: 'datetime-local',
                 className: 'ac-sub-input',
                 key: 'sub-' + (bill.subscribedAt || ''),
-                defaultValue: bill.subscribedAt === null ? '' : bill.subscribedAt,
+                // 老记录只存了日期 → 补成 00:00 交给控件；不改盘上的值
+                defaultValue: (() => {
+                  const v = bill.subscribedAt
+                  if (typeof v !== 'string' || v === '') return ''
+                  return v.length === 10 ? v + 'T00:00' : v
+                })(),
                 disabled: busy,
-                title: '最开始订阅是哪天 —— 填一次就够：选了月付/季付/年付后，有效期自动对齐到包含今天的最新一期，不用每期手改',
+                title:
+                  '开通那一刻（可只填日期）。订阅是「从这一刻起满一个月」，填了时刻月窗口就按时刻切，跟控制台的 ResetTime 对得上；选了月付/季付/年付后，有效期自动对齐到包含今天的最新一期，不用每期手改',
                 onChange: (event) => {
                   const v = String(event.target.value || '').trim()
                   setEntry({ subscribedAt: v === '' ? null : v })

@@ -24,7 +24,7 @@ import {
   probeAggregator,
 } from './codingplan.js'
 import { collectDshApi } from './dsh-api.js'
-import { collectUsage, describeBilling } from './usage.js'
+import { collectUsage, describeBilling, parseSubscribedAt } from './usage.js'
 import { resolveFx } from './fx.js'
 import { fetchOfficialPricing } from './pricing-sync.js'
 import { fetchGoModels, searchGoModels, OPENCODE_GO_TIERS, OPENCODE_GO_SNAPSHOT_AT } from './opencode-go.js'
@@ -70,10 +70,9 @@ function normalizeBillingEntry(value) {
   const nonNegNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
   const monthlyCNY = nonNegNum(value.monthlyCNY)
   const planType = BILLING_PLAN_TYPES.includes(value.planType) ? value.planType : null
-  let subscribedAt = null
-  if (typeof value.subscribedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.subscribedAt.trim())) {
-    subscribedAt = value.subscribedAt.trim()
-  }
+  // 订阅时间：日期或「日期 + 时刻」（2.7.18 起带时刻，满一个月按时刻切）
+  const subscribedAtParsed = parseSubscribedAt(value.subscribedAt)
+  const subscribedAt = subscribedAtParsed === null ? null : subscribedAtParsed.text
   const promoNote =
     typeof value.promoNote === 'string' && value.promoNote.trim() !== '' ? value.promoNote.trim().slice(0, 80) : null
   // 订阅时长（月）1~120 整数
@@ -1876,9 +1875,9 @@ export function apply(ctx, config) {
         // subscribedAt：订阅日期 'YYYY-MM-DD'；null = 清掉
         const subscribedAt = parsed.subscribedAt
         if (subscribedAt !== undefined && subscribedAt !== null) {
-          const s = String(subscribedAt).trim()
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(new Date(s + 'T00:00:00').getTime())) {
-            sendJson(res, 400, { ok: false, error: 'subscribedAt 要 YYYY-MM-DD，或 null' })
+          const s = parseSubscribedAt(subscribedAt)
+          if (s === null) {
+            sendJson(res, 400, { ok: false, error: 'subscribedAt 要 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm，或 null' })
             return
           }
         }

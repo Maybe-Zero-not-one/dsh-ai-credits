@@ -1289,8 +1289,9 @@ export function quotaPoolSpend(pool, usedByModel) {
  *             autoRenew:boolean }|null}
  */
 export function subscriptionPeriod(subscribedAt, nowMs, termMonths, autoRenew) {
-  if (typeof subscribedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(subscribedAt)) return null
-  const start = new Date(subscribedAt + 'T00:00:00')
+  const parsed = parseSubscribedAt(subscribedAt)
+  if (parsed === null) return null
+  const start = new Date(parsed.ms)
   if (Number.isNaN(start.getTime())) return null
   const now = new Date(Number.isFinite(nowMs) ? nowMs : Date.now())
   if (now < start) return null
@@ -1300,16 +1301,11 @@ export function subscriptionPeriod(subscribedAt, nowMs, termMonths, autoRenew) {
       ? Math.floor(termMonths)
       : 1
   const renew = autoRenew !== false
-  /** 起点 + n 个月，日期钳到目标月最后一天 */
-  const addMonths = (n) => {
-    const d = new Date(start.getFullYear(), start.getMonth() + n, 1)
-    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
-    d.setDate(Math.min(start.getDate(), lastDay))
-    return d
-  }
+  /** 起点 + n 个月（保留时刻），日期钳到目标月最后一天 */
+  const addMonths = (n) => shiftMonths(start.getTime(), n)
   let idx = 0
   while (idx < 1200 && addMonths((idx + 1) * term) <= now) idx += 1
-  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const fmt = (d) => fmtMoment(d, parsed.hasTime)
   // 自动续费：到期 = 当前这一期结束；一次性购买：到期 = 首次订阅 + term（第 1 期结束）
   const termEnd = renew ? addMonths((idx + 1) * term) : addMonths(term)
   return {
@@ -1403,33 +1399,78 @@ export function giftTotals(gifts) {
  * 窗口 = [锚点, 锚点+1 个月)。若官方给过本窗口的 ResetTime 且还没到，
  * 就以它为准（控制台的重置时刻比我们按日期推的更准）。
  */
+export const SUBSCRIBED_AT_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?$/
+
+/**
+ * 订阅时间解析（2.7.18）：两种写法都认 ——
+ *   `2026-11-09`              只有日期 → 当天 00:00（老口径）
+ *   `2026-11-09T14:30`        日期 + 时刻 → 真·开通那一刻
+ *
+ * 订阅是「从开通那一刻起满一个周期」，所以填了时刻就按时刻切窗口；
+ * 控制台的 ResetTime 精确到毫秒，对不上半点就会差出一整个月。
+ * @returns {{ text:string, ms:number, hasTime:boolean }|null}
+ */
+export function parseSubscribedAt(value) {
+  if (typeof value !== 'string') return null
+  const text = value.trim().replace(' ', 'T')
+  if (!SUBSCRIBED_AT_RE.test(text)) return null
+  const ms = new Date(text.length === 10 ? text + 'T00:00:00' : text).getTime()
+  if (!Number.isFinite(ms)) return null
+  return { text, ms, hasTime: text.length > 10 }
+}
+
+/** 起点 + n 个月：保留时刻，日期钳到目标月最后一天（31 号→2 月 28/29 号） */
+function shiftMonths(ms, n) {
+  const base = new Date(ms)
+  const d = new Date(base.getFullYear(), base.getMonth() + n, 1, base.getHours(), base.getMinutes(), base.getSeconds())
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  d.setDate(Math.min(base.getDate(), lastDay))
+  return d
+}
+
+/** 窗口标签：只填日期就显示日期，填了时刻连时刻一起显示 */
+function fmtMoment(d, withTime) {
+  const date =
+    d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+  if (!withTime) return date
+  return date + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+}
+
 export function monthlyWindow(subscribedAt, nowMs, officialResetIso) {
-  const fmt = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
   if (typeof officialResetIso === 'string' && officialResetIso !== '') {
     const boundary = Date.parse(officialResetIso)
-    const plus = (ms, k) => {
-      const d = new Date(ms)
-      return new Date(d.getFullYear(), d.getMonth() + k, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds())
-    }
     if (Number.isFinite(boundary)) {
       if (boundary > nowMs) {
-        const start = plus(boundary, -1)
-        return { startMs: start.getTime(), endMs: boundary, label: fmt(start) + ' ~ ' + fmt(new Date(boundary)), index: 1 }
+        const start = shiftMonths(boundary, -1)
+        return {
+          startMs: start.getTime(),
+          endMs: boundary,
+          label: fmtMoment(start, true) + ' ~ ' + fmtMoment(new Date(boundary), true),
+          index: 1,
+        }
       }
       // 官方给的重置时刻已经过去 → 它本身就是新窗口的起点（控制台就是这么切的）
-      const end = plus(boundary, 1)
-      return { startMs: boundary, endMs: end.getTime(), label: fmt(new Date(boundary)) + ' ~ ' + fmt(end), index: 2 }
+      const end = shiftMonths(boundary, 1)
+      return {
+        startMs: boundary,
+        endMs: end.getTime(),
+        label: fmtMoment(new Date(boundary), true) + ' ~ ' + fmtMoment(end, true),
+        index: 2,
+      }
     }
   }
-  if (typeof subscribedAt !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(subscribedAt)) return null
-  const base = new Date(subscribedAt + 'T00:00:00')
-  if (Number.isNaN(base.getTime())) return null
-  const at = (k) => new Date(base.getFullYear(), base.getMonth() + k, base.getDate())
+  const parsed = parseSubscribedAt(subscribedAt)
+  if (parsed === null) return null
   let n = 0
-  while (n < 600 && at(n + 1).getTime() <= nowMs) n++
-  const start = at(n)
-  const end = at(n + 1)
-  return { startMs: start.getTime(), endMs: end.getTime(), label: fmt(start) + ' ~ ' + fmt(end), index: n + 1 }
+  while (n < 600 && shiftMonths(parsed.ms, n + 1).getTime() <= nowMs) n += 1
+  const start = shiftMonths(parsed.ms, n)
+  const end = shiftMonths(parsed.ms, n + 1)
+  return {
+    startMs: start.getTime(),
+    endMs: end.getTime(),
+    label: fmtMoment(start, parsed.hasTime) + ' ~ ' + fmtMoment(end, parsed.hasTime),
+    index: n + 1,
+  }
 }
 
 /**
@@ -1460,12 +1501,9 @@ function normalizeOverrideEntry(value) {
   const monthlyCNY = nonNegNum(value.monthlyCNY)
   // 订阅形式：只认枚举里的值，其余当没填
   const planType = PLAN_TYPES.includes(value.planType) ? value.planType : null
-  // 订阅时间：'YYYY-MM-DD' 字符串，归一成它；解析不出就丢
-  let subscribedAt = null
-  if (typeof value.subscribedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.subscribedAt.trim())) {
-    const d = new Date(value.subscribedAt.trim() + 'T00:00:00')
-    if (!Number.isNaN(d.getTime())) subscribedAt = value.subscribedAt.trim()
-  }
+  // 订阅时间：'YYYY-MM-DD' 或 'YYYY-MM-DDTHH:mm'（2.7.18 起带时刻），解析不出就丢
+  const subscribedAtParsed = parseSubscribedAt(value.subscribedAt)
+  const subscribedAt = subscribedAtParsed === null ? null : subscribedAtParsed.text
   // 优惠说明：首月半价 / 假日活动之类，纯文本，截断防滥用
   const promoNote =
     typeof value.promoNote === 'string' && value.promoNote.trim() !== ''
