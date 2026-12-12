@@ -1393,6 +1393,46 @@ export function giftTotals(gifts) {
 }
 
 /**
+ * 「按月刷新」的窗口（2.7.17）。
+ *
+ * 订阅栏目里填的 subscribedAt / termMonths 描述的是「买了几期」，
+ * 而限额窗口是**每月一刷**的 —— 之前拿 subscriptionPeriod 直接当月窗口起点，
+ * 于是 ark 买 2 个月就把「本月」拉成了 11-09~01-09，重置后估算还接着往上加。
+ *
+ * 这里按整月切：找到最后一个 ≤ now 的锚点（subscribedAt + n 个月），
+ * 窗口 = [锚点, 锚点+1 个月)。若官方给过本窗口的 ResetTime 且还没到，
+ * 就以它为准（控制台的重置时刻比我们按日期推的更准）。
+ */
+export function monthlyWindow(subscribedAt, nowMs, officialResetIso) {
+  const fmt = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+  if (typeof officialResetIso === 'string' && officialResetIso !== '') {
+    const boundary = Date.parse(officialResetIso)
+    const plus = (ms, k) => {
+      const d = new Date(ms)
+      return new Date(d.getFullYear(), d.getMonth() + k, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds())
+    }
+    if (Number.isFinite(boundary)) {
+      if (boundary > nowMs) {
+        const start = plus(boundary, -1)
+        return { startMs: start.getTime(), endMs: boundary, label: fmt(start) + ' ~ ' + fmt(new Date(boundary)), index: 1 }
+      }
+      // 官方给的重置时刻已经过去 → 它本身就是新窗口的起点（控制台就是这么切的）
+      const end = plus(boundary, 1)
+      return { startMs: boundary, endMs: end.getTime(), label: fmt(new Date(boundary)) + ' ~ ' + fmt(end), index: 2 }
+    }
+  }
+  if (typeof subscribedAt !== 'string' || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(subscribedAt)) return null
+  const base = new Date(subscribedAt + 'T00:00:00')
+  if (Number.isNaN(base.getTime())) return null
+  const at = (k) => new Date(base.getFullYear(), base.getMonth() + k, base.getDate())
+  let n = 0
+  while (n < 600 && at(n + 1).getTime() <= nowMs) n++
+  const start = at(n)
+  const end = at(n + 1)
+  return { startMs: start.getTime(), endMs: end.getTime(), label: fmt(start) + ' ~ ' + fmt(end), index: n + 1 }
+}
+
+/**
  * 覆盖表一条记录的真身。
  *
  * 历史写法是 `{ 线路id: 'token' }`（纯字符串），2.4.8 起允许
@@ -2368,17 +2408,14 @@ export async function collectUsage(ctx, options) {
       Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ((dayUtc + 6) % 7), 0, 0, 0, 0),
     ).getTime()
     // 订阅周期（有就按它算「月」，没有就滚动 30 天）
-    const period = subscriptionPeriod(billing.subscribedAt('opencode-go'), nowMs, billing.termMonths('opencode-go'), billing.autoRenew('opencode-go'))
-    // subscriptionPeriod 给的是 'YYYY-MM-DD' 字符串，这里换成毫秒；没有订阅日期就按滚动 30 天
-    const periodStartMs = period ? Date.parse(period.periodStart + 'T00:00:00') : NaN
-    const monthStart = Number.isFinite(periodStartMs) ? periodStartMs : nowMs - 30 * 86400 * 1000
-    const periodEndMs = period ? Date.parse(period.expiresAt + 'T00:00:00') : NaN
-    const monthEnd = Number.isFinite(periodEndMs) ? periodEndMs + 86400 * 1000 : null
-
+    // 月窗口按月刷新（2.7.17）：订阅时间当锚点，termMonths 只表示买了几期
+    const monthWin = monthlyWindow(billing.subscribedAt('opencode-go'), nowMs, null)
+    const monthStart = monthWin !== null ? monthWin.startMs : nowMs - 30 * 86400 * 1000
+    const monthEnd = monthWin !== null ? monthWin.endMs : null
     const spans = [
       { key: 'rolling5h', label: '近 5 小时', since: nowMs - 5 * 3600 * 1000, limitPct: 20, resetsAt: nowMs + 5 * 3600 * 1000, note: '窗口从首次使用开始计 5 小时（官方：月额度 20%）' },
       { key: 'week', label: '本周（周一 00:00 UTC 起）', since: sinceMondayUtc, limitPct: 50, resetsAt: sinceMondayUtc + 7 * 86400 * 1000, note: '官方：周窗口 = 月额度 50%' },
-      { key: 'month', label: '本月', since: monthStart, limitPct: 100, resetsAt: monthEnd, note: '官方：月额度随付费周期重置' },
+      { key: 'month', label: monthWin !== null ? '本月（' + monthWin.label + '）' : '本月', since: monthStart, limitPct: 100, resetsAt: monthEnd, note: '按月刷新：起点 = 订阅日（' + (billing.subscribedAt('opencode-go') || '未填') + '）整月对齐' },
     ]
 
     // 逐条调用 → 每个 span 里按模型累计 USD
@@ -2483,11 +2520,15 @@ export async function collectUsage(ctx, options) {
     for (const { scanned } of ordered) for (const rec of scanned.media || []) pushImage(rec)
     for (const rec of mediaLedger.images || []) pushImage(rec)
     if (afpCalls.length > 0 || afpImages.length > 0) {
-      const period = subscriptionPeriod(billing.subscribedAt(AFP_PROVIDER), nowMs, billing.termMonths(AFP_PROVIDER), billing.autoRenew(AFP_PROVIDER))
-      const startMs = period ? Date.parse(period.periodStart + 'T00:00:00') : NaN
-      const monthFrom = Number.isFinite(startMs) ? startMs : nowMs - 30 * 86400 * 1000
-      const endMs = period ? Date.parse(period.expiresAt + 'T00:00:00') : NaN
-      const monthTo = Number.isFinite(endMs) ? endMs + 86400 * 1000 : null
+      // 月窗口按月刷新（2.7.17）：订阅栏目里的 subscribedAt 是锚点，termMonths 只决定「买了几期」
+      const officialForMonth = billing.afpOfficial ? billing.afpOfficial(AFP_PROVIDER) : null
+      const monthWin = monthlyWindow(
+        billing.subscribedAt(AFP_PROVIDER),
+        nowMs,
+        officialForMonth !== null ? officialForMonth.monthReset : null,
+      )
+      const monthFrom = monthWin !== null ? monthWin.startMs : nowMs - 30 * 86400 * 1000
+      const monthTo = monthWin !== null ? monthWin.endMs : null
       const weekStart = (() => {
         const d = new Date(nowMs)
         const day = (d.getDay() + 6) % 7 // 周一=0
@@ -2504,7 +2545,7 @@ export async function collectUsage(ctx, options) {
       const spans = [
         { key: 'rolling5h', label: '近 5 小时', since: nowMs - 5 * 3600 * 1000, limit: quota.fiveHour, resetsAt: nowMs + 5 * 3600 * 1000, note: '官方窗口：从首次使用起 5 小时' },
         { key: 'week', label: '本周（周一 00:00 起）', since: weekStart, limit: quota.week, resetsAt: weekStart + 7 * 86400 * 1000, note: '官方窗口：每周重置' },
-        { key: 'month', label: '本月', since: monthFrom, limit: quota.month, resetsAt: monthTo, note: '官方窗口：随套餐周期重置' },
+        { key: 'month', label: monthWin !== null ? '本月（' + monthWin.label + '）' : '本月', since: monthFrom, limit: quota.month, resetsAt: monthTo, note: '按月刷新：起点 = 订阅日（' + (billing.subscribedAt(AFP_PROVIDER) || '未填') + '）整月对齐，官方给过 ResetTime 时以官方为准' },
       ]
       const all = [...afpCalls, ...afpImages]
       /**
