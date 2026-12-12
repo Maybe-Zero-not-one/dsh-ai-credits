@@ -40,6 +40,36 @@
       },
       "versions": [
         {
+          "version": "2.7.18",
+          "publishTimestamp": 1797085699,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.17",
+          "publishTimestamp": 1797085504,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.16",
+          "publishTimestamp": 1797085374,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
           "version": "2.7.15",
           "publishTimestamp": 1796454628,
           "source": {
@@ -311,7 +341,7 @@
         }
       ],
       "install": {
-        "spec": "dsh-ai-credits@2.7.15"
+        "spec": "dsh-ai-credits@2.7.18"
       }
     }
   ]
