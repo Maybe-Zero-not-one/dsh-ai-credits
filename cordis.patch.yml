@@ -6,7 +6,7 @@
 # 下面所有 config 都有默认值，删光也能跑。逐项说明见 README「配置」一节。
 - insert:
     - id: ai-credits
-      name: '@local/ai-credits'
+      name: 'dsh-ai-credits'
       config:
         refreshHour: 9
         dailySearch: true

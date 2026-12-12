@@ -19,8 +19,16 @@ export const AFP_DOC_URL =
   'https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md'
 export const AFP_DOC_AT = '2026-12-03'
 
-/** 缓存命中 token 计入输入的比例（文档没写，实测反解出来的经验值） */
-export const AFP_DEFAULT_CACHE_FACTOR = 0.35
+/**
+ * 缓存命中 token 计入输入的比例（文档没写，只能实测反解）。
+ *
+ * 2026-12-09 用控制台真值重标：本月（11-09~12-10）官方 19,039.9 AFP，
+ * 本地日志按「缓存全计」得 12,649 + 图片 ≈ 16,579（仍偏低 13%，因为官方
+ * 的「计划内 token」比本地日志多、图片也比面板账本多）。
+ * 原先的 0.35 会低估到 14,604（−23%），所以改成 1.0：
+ * **宁可高估一点，也不要让你以为还有额度** —— 真正准的数靠「同步官方读数」。
+ */
+export const AFP_DEFAULT_CACHE_FACTOR = 1.0
 
 /**
  * 文本生成模型：[输入系数, 输出系数]。

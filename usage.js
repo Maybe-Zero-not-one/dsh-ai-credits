@@ -2458,6 +2458,8 @@ export async function collectUsage(ctx, options) {
      * 额度按套餐档位（Small 2000 / 7000 / 20000），可在 billing.json 用 afpQuota 覆盖。
      */
     const AFP_PROVIDER = 'ark-agent-plan-cn'
+    /** 官方 AFP 读数超过这个小时数就算过期（2.7.16）：插件不能自动刷新，只能提醒 */
+    const STALE_OFFICIAL_HOURS = 12
     const afpCalls = []
     const afpImages = []
     for (const { scanned } of ordered) {
@@ -2527,9 +2529,27 @@ export async function collectUsage(ctx, options) {
               : s.key === 'week'
                 ? official.weekReset
                 : official.monthReset
-        const used = officialUsed !== null ? officialUsed : estUsed
+        /**
+         * 官方读数会过期（2.7.16）：它是「某一刻抄下来的快照」，插件不读控制台登录态，没法自动刷新。
+         * 两种情况下必须作废，否则界面会长期停在旧数字上（12-09 就踩了：卡片还显示 12-05 抄的 82.58%，
+         * 实际已经 95.2% 快用完了）：
+         *   ① 该窗口的重置时间已经过去 —— 这个数属于上一个窗口，完全无意义；
+         *   ② 抄下来超过 STALE_OFFICIAL_HOURS 小时 —— 数字只会偏小，必须标黄提示。
+         */
+        const officialAgeMs = official !== null && Number.isFinite(official.at) ? Math.max(0, nowMs - official.at) : null
+        const resetMsOfOfficial = officialReset ? Date.parse(officialReset) : NaN
+        const resetPassed = Number.isFinite(resetMsOfOfficial) && nowMs >= resetMsOfOfficial
+        const staleByAge = officialAgeMs !== null && officialAgeMs > STALE_OFFICIAL_HOURS * 3600 * 1000
+        const officialValid = officialUsed !== null && !resetPassed
+        /**
+         * 估算封顶（2.7.16）：本地日志里混着「已转超额后付费」的调用，那部分不消耗 AFP，
+         * 估算必然偏高（缓存全计后尤其明显）。超了就不显示具体数，直接顶到上限，
+         * 免得出现「19,039 / 20,000」旁边写「估算 35,875」这种自相矛盾的画面。
+         */
+        const estimateCapped = !officialValid && estUsed > s.limit
+        const used = officialValid ? officialUsed : Math.min(estUsed, s.limit)
         const usedPct = s.limit > 0 ? Number(Math.min(100, (used / s.limit) * 100).toFixed(2)) : 0
-        const resetsAtMs = officialReset ? Date.parse(officialReset) : s.resetsAt
+        const resetsAtMs = officialValid && Number.isFinite(resetMsOfOfficial) ? resetMsOfOfficial : s.resetsAt
         return {
           key: s.key,
           label: s.label,
@@ -2544,13 +2564,14 @@ export async function collectUsage(ctx, options) {
           limit: s.limit,
           unit: 'AFP',
           // 官方读数 / 本地估算两条都给出来，界面标清楚哪个是哪个
-          official: officialUsed !== null,
+          official: officialValid,
+          officialRaw: officialUsed,
+          officialDropped: officialUsed !== null && !officialValid,
+          officialDropReason: officialUsed !== null && !officialValid ? (resetPassed ? 'reset' : 'stale') : null,
+          officialAgeHours: officialAgeMs === null ? null : Number((officialAgeMs / 3600000).toFixed(1)),
+          officialStale: officialValid && staleByAge,
           estimatedUsed: Number(estUsed.toFixed(3)),
-          drift:
-            officialUsed !== null && estUsed > 0
-              ? Number((((officialUsed - estUsed) / estUsed) * 100).toFixed(1))
-              : null,
-          note: s.note,
+          estimateCapped,
         }
       })
       const byModel = new Map()
@@ -2574,6 +2595,10 @@ export async function collectUsage(ctx, options) {
             : '本机会话日志 + 面板图片账 × 官方 AFP 系数（' + AFP_DOC_AT + '）',
         official: official !== null,
         officialAt: official !== null ? official.at : null,
+        officialAgeHours:
+          official !== null && Number.isFinite(official.at) ? Number(((nowMs - official.at) / 3600000).toFixed(1)) : null,
+        officialStale:
+          official !== null && Number.isFinite(official.at) && nowMs - official.at > STALE_OFFICIAL_HOURS * 3600 * 1000,
         cacheFactor: AFP_DEFAULT_CACHE_FACTOR,
       })
     }

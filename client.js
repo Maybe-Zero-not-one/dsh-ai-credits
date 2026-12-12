@@ -1070,6 +1070,11 @@ window.__ModuleLoader__.load({
 .ac-limit-cand { margin-top: 12px; font-size: 11.5px; }
 .ac-limit-cand summary { cursor: pointer; color: var(--dsw-alias-label-secondary, #8a8f98); }
 .ac-limit-cand summary:hover { color: var(--dsw-alias-brand-primary, #4d7cfe); }
+.ac-limit-note-warn { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d68a00) 88%, #000);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d68a00) 12%, transparent);
+  border-radius: 6px; padding: 5px 7px; margin-top: 6px; }
+.ac-limit-src-stale { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d68a00) 88%, #000);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d68a00) 18%, transparent); }
 .ac-limit-src { margin-right: 4px; font-size: 9px; padding: 0 4px; border-radius: 4px; vertical-align: 1px;
   font-weight: 650; color: var(--dsw-alias-state-ok-primary, #3aa76d);
   background: color-mix(in srgb, var(--dsw-alias-state-ok-primary, #3aa76d) 18%, transparent); }
@@ -6389,6 +6394,16 @@ window.__ModuleLoader__.load({
               h('div', { className: 'ac-group-title' }, channel.label),
               h('div', { className: 'ac-group-count' }, channel.source || ''),
             ),
+            channel.officialStale || channel.officialAgeHours !== null
+              ? h(
+                  'div',
+                  { className: channel.officialStale ? 'ac-limit-note ac-limit-note-warn' : 'ac-limit-note' },
+                  channel.officialStale
+                    ? '官方读数已 ' + String(channel.officialAgeHours) + ' 小时没更新 —— 插件读不到控制台登录态，不会自己刷新；'
+                      + '现在的百分比很可能偏低，去控制台看一眼，用下面「同步官方读数」粘一次。'
+                    : '官方读数 ' + String(channel.officialAgeHours) + ' 小时前同步的（超过 12 小时会标黄提醒）。',
+                )
+              : null,
             h(
               'div',
               { className: 'ac-limit-windows' },
@@ -6408,17 +6423,16 @@ window.__ModuleLoader__.load({
                         ? h(
                             'span',
                             null,
-                            w.official ? h('span', { className: 'ac-limit-src' }, '官方') : null,
+                            w.official
+                              ? h('span', { className: 'ac-limit-src' }, '官方')
+                              : w.officialDropped
+                                ? h('span', { className: 'ac-limit-src ac-limit-src-stale' }, w.officialDropReason === 'reset' ? '已重置·估算' : '旧读数·估算')
+                                : null,
                             h('b', null, String(Number(w.used).toFixed(0))),
                             ' / ' + String(w.limit) + ' AFP（' + String(w.usedPct) + '%）',
                           )
                         : h('span', null, h('b', null, String(w.usedPct) + '%'), ' / ' + String(w.limitPct) + '%'),
                     ),
-                  ),
-                  h(
-                    'div',
-                    { className: 'ac-limit-bar' },
-                    h('i', { style: { width: Math.min(100, w.limitPct > 0 ? (w.usedPct / w.limitPct) * 100 : 0) + '%' } }),
                   ),
                   h(
                     'div',
@@ -6429,11 +6443,15 @@ window.__ModuleLoader__.load({
                   w.unit === 'AFP' && w.estimatedUsed !== undefined && w.estimatedUsed !== null
                     ? h(
                         'div',
-                        { className: 'ac-limit-note' },
+                        { className: w.officialStale || w.officialDropped ? 'ac-limit-note ac-limit-note-warn' : 'ac-limit-note' },
                         w.official
-                          ? '官方读数 · 本地按日志估算 ' + String(Number(w.estimatedUsed).toFixed(0)) + ' AFP' +
+                          ? '官方读数 · 本地按日志估算 ' + (w.estimateCapped ? '已超上限' : String(Number(w.estimatedUsed).toFixed(0)) + ' AFP') +
                             ' —— 差额典型来自：套餐用尽后转「超额后付费」的那部分不消耗 AFP、面板多点/漏点的图'
-                          : '本地估算（本机日志 × 官方系数）—— 官方值可在下面「同步官方读数」里粘一次。',
+                          : w.officialDropped
+                            ? (w.officialDropReason === 'reset'
+                                ? '上次同步的官方读数（' + String(w.officialRaw) + ' AFP）属于上一个窗口，已作废；这里显示的是本地估算 ' + String(Number(w.estimatedUsed).toFixed(0)) + ' AFP。'
+                                : '官方读数已过期（' + String(w.officialAgeHours) + ' 小时前抄的 ' + String(w.officialRaw) + ' AFP），已退回本地估算 ' + String(Number(w.estimatedUsed).toFixed(0)) + ' AFP。')
+                            : '本地估算（本机日志 × 官方系数）—— 官方值可在下面「同步官方读数」里粘一次。',
                       )
                     : null,
                   w.note ? h('div', { className: 'ac-limit-note' }, w.note) : null,
