@@ -2706,7 +2706,7 @@ export async function collectUsage(ctx, options) {
       trae: '官方只给积分（签到另得），没有 token 时间窗',
       workbuddy: '官方只给积分，没有 token 时间窗',
       volcengine: '特价 token 包按量扣，不属于时间窗限额',
-      'qwen-token-plan': '通义 Token Plan 有 5 小时 / 天 限额，但接口没开放，只能按用量估算',
+      'qwen-token-plan': '官方没开放额度接口（只提供 OpenAI 兼容的对话/模型列表，/usage、/quota 都 400），额度只能在百炼控制台看',
     }
     const ids = new Set(billing.providers ? billing.providers() : [])
     for (const { scanned } of ordered) {

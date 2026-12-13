@@ -6379,6 +6379,52 @@ window.__ModuleLoader__.load({
        * 百分比按官方口径：各模型 used/quota 相加、封顶 100%。
        */
       const limitChannels = usage && Array.isArray(usage.limitWindows) ? usage.limitWindows : []
+
+            /**
+       * 积分余额卡（2.7.20，替代 2.7.19 的「月度额度」）。
+       *
+       * qoder / trae / workbuddy / codearts 的连接器给的是**官方积分余额**：
+       *   consumed 已用累计、remaining 剩余、total 总额。
+       * 但它**不是月度配额** —— 签到每天零成本加分、领到的积分 30 天后过期
+       * （codearts 是每天 50 分，次日同一时刻过期），所以「已用 / 总额」的百分比
+       * 既不代表本月还能用多少，也不随订阅周期重置。硬画成月度进度条会误导人。
+       *
+       * 这里只摆三个事实：剩余多少、总额多少、已用累计多少；不设进度条、不写重置日。
+       */
+      const creditBalanceChannels = (() => {
+        const books = usage && usage.creditBalances ? usage.creditBalances : {}
+        const routes = dshApi && Array.isArray(dshApi.routes) ? dshApi.routes : []
+        const shown = new Set(limitChannels.map((c) => c.provider))
+        const out = []
+        for (const [routeId, book] of Object.entries(books)) {
+          if (shown.has(routeId) || !book || typeof book !== 'object') continue
+          const has = ['consumed', 'remaining', 'total'].filter((k) => typeof book[k] === 'number' && Number.isFinite(book[k]))
+          if (has.length === 0) continue
+          const route = routes.find((r) => r.id === routeId) || null
+          out.push({
+            provider: routeId,
+            label: (route && route.label) || routeId,
+            kind: 'credit-balance',
+            source: '连接器官方积分余额（非月度配额）',
+            windows: [
+              {
+                key: 'balance',
+                label: '积分余额',
+                unit: '积分',
+                remaining: typeof book.remaining === 'number' ? Number(book.remaining.toFixed(2)) : null,
+                total: typeof book.total === 'number' ? Number(book.total.toFixed(2)) : null,
+                consumed: typeof book.consumed === 'number' ? Number(book.consumed.toFixed(2)) : null,
+                note:
+                  '官方积分账（连接器 /usage）。积分**没有月度配额**：签到每天零成本加分、领到的积分 30 天后过期（codearts 是每天 50 分，次日同一时刻到期），所以「已用 / 总额」的百分比不代表本月还能用多少，这里不做进度条。',
+              },
+            ],
+            models: [],
+          })
+        }
+        return out
+      })()
+
+      const allLimitChannels = limitChannels.concat(creditBalanceChannels)
       const limitsBody = [
         limitChannels.length === 0
           ? h(
@@ -6391,11 +6437,13 @@ window.__ModuleLoader__.load({
           : h(
               'div',
               { className: 'ac-note', style: { marginTop: '14px' } },
-              '只列真的有窗口限额的渠道（目前按官方规则算 OpenCode Go：5 小时 = 月额度 20%，每周 = 50%，月额度随付费周期重置）。',
-              '数字来自本机会话日志逐条调用 × 官方额度表，不是官方实时接口 —— 官方 /inference/go/v1/usage 要 Go 的 API key，插件暂未接。',
+              '这一页只做一件事：把各订阅渠道的额度摊开，看「用了多少、还剩多少」。',
+              '· 额度池 / 按窗口限流的（OpenCode Go）：5 小时 = 月额度 20%，每周 = 50%，月额度随付费周期重置；数字由本机会话日志 × 官方额度表算得。',
+              '· 积分制的（qoder / trae / workbuddy / codearts）：直接读连接器的官方积分余额，只给「当前可用 / 总额 / 已用累计」——积分没有月度配额，签到加分、领到的 30 天过期（codearts 每天 50 分次日到期），所以不画进度条。',
+              '· 官方没开额度接口的（通义 Token Plan）：这里只能标注「查不到」，额度请以百炼控制台为准。',
             ),
 
-        ...limitChannels.map((channel) =>
+        ...allLimitChannels.map((channel) =>
           h(
             'section',
             { className: 'ac-group', key: channel.provider },
@@ -6419,7 +6467,8 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'ac-limit-windows' },
               channel.windows.map((w) => {
-                const tone = w.usedPct >= w.limitPct ? 'over' : w.usedPct >= w.limitPct * 0.8 ? 'high' : 'ok'
+                const isBalance = w.key === 'balance'
+                const tone = isBalance ? 'ok' : w.usedPct >= w.limitPct ? 'over' : w.usedPct >= w.limitPct * 0.8 ? 'high' : 'ok'
                 return h(
                   'div',
                   { className: 'ac-limit-card', key: w.key, 'data-tone': tone },
@@ -6430,7 +6479,16 @@ window.__ModuleLoader__.load({
                     h(
                       'span',
                       { className: 'ac-limit-pct' },
-                      w.unit === 'AFP'
+                      isBalance
+                        ? h(
+                            'span',
+                            null,
+                            typeof w.remaining === 'number' ? h('b', null, String(w.remaining)) : null,
+                            typeof w.remaining === 'number' && typeof w.total === 'number' ? ' / ' : '',
+                            typeof w.total === 'number' ? String(w.total) + ' ' + (w.unit || '') : '',
+                            typeof w.consumed === 'number' ? '（已用 ' + String(w.consumed) + '）' : '',
+                          )
+                        : w.unit
                         ? h(
                             'span',
                             null,
@@ -6440,17 +6498,24 @@ window.__ModuleLoader__.load({
                                 ? h('span', { className: 'ac-limit-src ac-limit-src-stale' }, w.officialDropReason === 'reset' ? '已重置·估算' : '旧读数·估算')
                                 : null,
                             h('b', null, String(Number(w.used).toFixed(0))),
-                            ' / ' + String(w.limit) + ' AFP（' + String(w.usedPct) + '%）',
+                            ' / ' + String(w.limit) + ' ' + w.unit + '（' + String(w.usedPct) + '%）',
                           )
                         : h('span', null, h('b', null, String(w.usedPct) + '%'), ' / ' + String(w.limitPct) + '%'),
                     ),
                   ),
-                  h(
-                    'div',
-                    { className: 'ac-limit-meta' },
-                    '还剩 ' + String(Math.max(0, Number((w.limitPct - w.usedPct).toFixed(2)))) + '%',
-                    w.resetsAt ? ' · 重置 ' + String(w.resetsAt).replace('T', ' ').slice(0, 16) + 'Z' : '',
-                  ),
+                  isBalance
+                    ? h(
+                        'div',
+                        { className: 'ac-limit-meta' },
+                        typeof w.remaining === 'number' ? '当前可用 ' + String(w.remaining) + ' ' + (w.unit || '') : '',
+                        ' · 积分随时可增（签到 / 活动），领到的有 30 天有效期',
+                      )
+                    : h(
+                        'div',
+                        { className: 'ac-limit-meta' },
+                        '还剩 ' + String(Math.max(0, Number((w.limitPct - w.usedPct).toFixed(2)))) + '%',
+                        w.resetsAt ? ' · 重置 ' + String(w.resetsAt).replace('T', ' ').slice(0, 16) + 'Z' : '',
+                      ),
                   w.unit === 'AFP' && w.estimatedUsed !== undefined && w.estimatedUsed !== null
                     ? h(
                         'div',
@@ -6575,7 +6640,10 @@ window.__ModuleLoader__.load({
         ),
         // 「可能有限额、但本机没有窗口数据」的候选（2.7.15）：不猜，只列清单 + 告诉你怎么补
         (() => {
-          const cands = usage && Array.isArray(usage.limitCandidates) ? usage.limitCandidates : []
+          const shownNow = new Set(allLimitChannels.map((c) => c.provider))
+          const cands = (usage && Array.isArray(usage.limitCandidates) ? usage.limitCandidates : []).filter(
+            (c) => !shownNow.has(c.provider),
+          )
           if (cands.length === 0) return null
           return h(
             'details',
