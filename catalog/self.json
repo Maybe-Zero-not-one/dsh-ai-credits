@@ -40,6 +40,26 @@
       },
       "versions": [
         {
+          "version": "2.7.20",
+          "publishTimestamp": 1797152115,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
+          "version": "2.7.19",
+          "publishTimestamp": 1797151919,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.1"
+          }
+        },
+        {
           "version": "2.7.18",
           "publishTimestamp": 1797085699,
           "source": {
@@ -341,7 +361,7 @@
         }
       ],
       "install": {
-        "spec": "dsh-ai-credits@2.7.18"
+        "spec": "dsh-ai-credits@2.7.20"
       }
     }
   ]
