@@ -1414,13 +1414,22 @@ window.__ModuleLoader__.load({
       // 官方 AFP 读数草稿（2.7.14）：{ 渠道id: { fiveHour, week, month } }
       const [afpDraft, setAfpDraft] = React.useState({})
 
+      // 同一时刻只允许一份 /list 在飞（2.7.21）：轮询 + 手动刷新叠在一起时，
+      // 每份都会让宿主重解一遍 300MB 日志，内存直接翻倍。
+      const loadBusy = React.useRef(false)
       const load = React.useCallback(async () => {
+        if (loadBusy.current) return
+        loadBusy.current = true
         try {
           const params = []
           if (usageWindow !== 'month') params.push('window=' + usageWindow)
           if (dayBasis === 'utc') params.push('dayBasis=utc')
           const suffix = params.length > 0 ? '?' + params.join('&') : ''
-          const response = await fetch(API + '/list' + suffix, { cache: 'no-store', credentials: 'same-origin' })
+          const response = await fetch(API + '/list' + suffix, {
+            cache: 'no-store',
+            credentials: 'same-origin',
+            signal: AbortSignal.timeout(45000),
+          })
           if (!response.ok) throw new Error('HTTP ' + response.status)
           const payload = await response.json()
           if (payload && payload.ok === false) throw new Error(payload.error || '读取失败')
@@ -1437,6 +1446,8 @@ window.__ModuleLoader__.load({
           saveSnapshot(next)
         } catch (failure) {
           setError(String((failure && failure.message) || failure))
+        } finally {
+          loadBusy.current = false
         }
       }, [usageWindow, dayBasis])
 
@@ -1655,15 +1666,24 @@ window.__ModuleLoader__.load({
       const [billingNotice, setBillingNotice] = React.useState(null)
       const isSnapshot = data !== null && !fresh
 
-      // 宿主在巡检 → 每 2.2 秒问一次，跑完自己就停
+      // 宿主在巡检 → 每 2.2 秒问一次，跑完自己就停（2.7.21 修：
+      // 依赖里原先带着 data，每回一次包就重新排一次定时器，宿主一旦卡住就变成无限轮询，
+      // 每轮都触发一次全量收集，内存被吃光。现在用 ref 计数，最多 50 次（约 110 秒）就收手。）
+      const pollCount = React.useRef(0)
+      // 轮定时器里用最新的 load，避免切换时间窗后还拿着旧的闭包
+      const loadRef = React.useRef(load)
+      loadRef.current = load
       React.useEffect(() => {
         if (!running) {
+          pollCount.current = 0
           if (data !== null) setPending(null)
           return undefined
         }
-        const timer = window.setTimeout(() => load(), 2200)
+        if (pollCount.current >= 50) return undefined
+        pollCount.current += 1
+        const timer = window.setTimeout(() => loadRef.current(), 2200)
         return () => window.clearTimeout(timer)
-      }, [running, data, load])
+      }, [running])
 
       const doRefresh = React.useCallback(
         async (withSearch, pricesOnly) => {

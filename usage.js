@@ -20,8 +20,7 @@ import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { zstdDecompress } from 'node:zlib'
-import { promisify } from 'node:util'
+import { zstdDecompressSync } from 'node:zlib'
 
 import { PRICE_PROVIDERS } from './prices.js'
 import { PROVIDER_KEY_MAP } from './official-usage.js'
@@ -59,7 +58,7 @@ const CACHE_READ_RATIO = 0.1
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
 
-const zstdAsync = promisify(zstdDecompress)
+
 
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
@@ -68,17 +67,30 @@ const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? va
  * 用异步版解压 —— 日志有几十 MB，同步解会把宿主的事件循环卡住两秒多。
  */
 async function decompressAll(buffer) {
+  /**
+   * 2.7.22：改成**同步逐帧 + 定期让出**。
+   *
+   * 原来是 `await zstdAsync(剩余全部)` 每帧一次 —— 16k 帧就是 16k 个线程池任务，
+   * 在 DSH 宿主进程里线程池被别的插件占着，这批任务排队排到天荒地老，
+   * /list 就永远不返回（页面一直「正在刷新…」，内存还一直涨）。
+   * 同步逐帧在 32MB / 16472 帧的文件上是 672ms，每 256 帧让出一次事件循环，
+   * 宿主不会被卡住。
+   */
   const parts = []
+  const total = buffer.length
   let offset = 0
-  while (offset < buffer.length) {
+  let frames = 0
+  while (offset < total && frames < 200000) {
+    let end = buffer.indexOf(ZSTD_MAGIC, offset + 4)
+    if (end < 0 || end <= offset) end = total
     try {
-      parts.push(await zstdAsync(buffer.subarray(offset)))
+      parts.push(zstdDecompressSync(buffer.subarray(offset, end)))
     } catch (error) {
-      break
+      // 坏帧跳过，别把整个文件丢掉
     }
-    const next = buffer.indexOf(ZSTD_MAGIC, offset + 4)
-    if (next < 0) break
-    offset = next
+    offset = end
+    frames += 1
+    if (frames % 256 === 0) await new Promise((resolve) => setImmediate(resolve))
   }
   return Buffer.concat(parts).toString('utf8')
 }

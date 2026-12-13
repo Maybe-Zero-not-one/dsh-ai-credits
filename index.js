@@ -10,7 +10,7 @@
  * 页面（Client 半边）通过 /ai-credits/list 读、/ai-credits/refresh 触发刷新。
  * ============================================================================
  */
-import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { PRICE_PROVIDERS, PRICE_SNAPSHOT_AT } from './prices.js'
@@ -1390,6 +1390,7 @@ export function apply(ctx, config) {
     cfg.officialKeyMap && typeof cfg.officialKeyMap === 'object' ? cfg.officialKeyMap : null
 
   let inFlight = null
+  let inFlightStartedAt = 0
 
   function pruneCandidates(state) {
     const cutoff = Date.now() - 45 * 24 * 60 * 60 * 1000
@@ -1448,7 +1449,14 @@ export function apply(ctx, config) {
   }
 
   async function refresh(reason, options) {
+    // 看门狗（2.7.21）：巡检卡死时 inFlight 永远不清，界面就会一直「宿主在跑」并每 2.2 秒轮询，
+    // 把用量收集反复触发 —— 内存就是这么被吃光的。超过 150 秒直接判死，放行下一轮。
+    if (inFlight !== null && Date.now() - inFlightStartedAt > 150000) {
+      inFlight = null
+      inFlightStartedAt = 0
+    }
     if (inFlight !== null) return inFlight
+    inFlightStartedAt = Date.now()
     const wantSearch = options && options.search === true
     const pricesOnly = options && options.pricesOnly === true
     inFlight = (async () => {
@@ -1492,6 +1500,7 @@ export function apply(ctx, config) {
       return state
     })().finally(() => {
       inFlight = null
+      inFlightStartedAt = 0
     })
     return inFlight
   }
@@ -1504,6 +1513,58 @@ export function apply(ctx, config) {
     })
   }
 
+  /**
+   * 用量收集「单飞 + 短路缓存」（2.7.21）。
+   *
+   * 一次 collectUsage 要解 300MB+ 的会话日志、峰值 200MB 上下。页面首屏、
+   * 「宿主在跑」时的 2.2 秒轮询、用户点重新读，很容易同时打进来 ——
+   * 每份都各跑一遍，内存就会成倍堆起来。这里让同一个窗口+口径只跑一份，
+   * 20 秒内的重复请求直接复用上一次的结果。
+   */
+  /**
+   * 采集留痕（2.7.21）：每次 /list 往 collect-log.jsonl 追加一行耗时/结果，
+   * 页面「一直在读」时能直接看出是路由没进来、还是收集卡住、还是收集抛错。
+   * 只记耗时和错误文案，不记任何内容。
+   */
+  function logCollect(entry) {
+    try {
+      const file = join(CFG_DIR, 'collect-log.jsonl')
+      const line = JSON.stringify({ at: nowIso(), ...entry })
+      appendFileSync(file, line + '\n', 'utf8')
+      const raw = readFileSync(file, 'utf8')
+      const lines = raw.split(/\r?\n/).filter(Boolean)
+      if (lines.length > 200) writeFileSync(file, lines.slice(-200).join('\n') + '\n', 'utf8')
+    } catch (error) {}
+  }
+
+  const usageShare = { key: '', at: 0, value: null, flight: null, flightKey: '' }
+  function collectUsageShared(options) {
+    const force = options && options.force === true
+    const key = String((options && options.window) || '') + '|' + String((options && options.dayBasis) || '')
+    const now = Date.now()
+    if (!force && usageShare.value !== null && usageShare.key === key && now - usageShare.at < 20000) {
+      return Promise.resolve(usageShare.value)
+    }
+    if (usageShare.flight !== null && usageShare.flightKey === key) return usageShare.flight
+    usageShare.flightKey = key
+    // 90 秒硬超时：收集再卡也不能把请求吊死（2.7.22）
+    const hardLimit = new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('收集超时（90s 未返回）')), 90000)
+      if (timer && typeof timer.unref === 'function') timer.unref()
+    })
+    usageShare.flight = Promise.race([collectUsage(ctx, options), hardLimit])
+      .then((value) => {
+        usageShare.key = key
+        usageShare.at = Date.now()
+        usageShare.value = value
+        return value
+      })
+      .finally(() => {
+        usageShare.flight = null
+        usageShare.flightKey = ''
+      })
+    return usageShare.flight
+  }
   function currentPayload(dshApi, usage, official, officialUsage, goLive) {
     const state = mergeSeeds(loadState() || blankState())
     const sources = publicSources(state)
@@ -1652,6 +1713,7 @@ export function apply(ctx, config) {
       kind: 'exact',
       path: '/ai-credits/list',
       handler: async (req, res) => {
+        const startedAtMs = Date.now()
         try {
           // 本机接入情况和用量各自收，出任何错都只让那一栏空着，不拖垮整页
           const billing = loadBillingOverrides()
@@ -1660,9 +1722,11 @@ export function apply(ctx, config) {
           // Go 官方额度表：先拉（有 6h 缓存），让折算能用上新价，再算用量
           const goLive = await fetchGoModels().catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR).catch(() => null)
-          const usage = await collectUsage(ctx, { window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsageShared({ window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          logCollect({ path: '/list', ms: Date.now() - startedAtMs, ok: true })
           sendJson(res, 200, currentPayload(dshApi, usage, official, officialUsage, goLive))
         } catch (error) {
+          logCollect({ path: '/list', ms: Date.now() - startedAtMs, ok: false, error: String((error && error.message) || error).slice(0, 200) })
           sendJson(res, 500, { ok: false, error: String((error && error.message) || error) })
         }
       },
@@ -1696,7 +1760,7 @@ export function apply(ctx, config) {
           const official = await fetchOfficialPricing({ force: true }).catch(() => null)
           const goLive = await fetchGoModels({ force: refreshRequested(req) }).catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR, { force: true }).catch(() => null)
-          const usage = await collectUsage(ctx, { force: true, window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsageShared({ force: true, window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
           // 「重新读」也带全表（界面额度检索表就在这栏）
           const goRoute = dshApi && Array.isArray(dshApi.routes) ? dshApi.routes.find((r) => r.id === 'opencode-go') : null
           const opencodeGo = {
@@ -1811,7 +1875,7 @@ export function apply(ctx, config) {
           const official = await fetchOfficialPricing().catch(() => null)
           const goLive = await fetchGoModels().catch(() => null)
           const officialUsage = await collectOfficialUsage(CFG_DIR).catch(() => null)
-          const usage = await collectUsage(ctx, { window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
+          const usage = await collectUsageShared({ window: usageWindowOf(req), dayBasis: dayBasisOf(req), fx: await currentFx(), official, officialUsage, billing, keyMap: resolveKeyMap(configuredKeyMap, officialUsage && officialUsage.byKey) }).catch(() => null)
           sendJson(res, 200, currentPayload(dshApi, usage, official, officialUsage, goLive))
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String((error && error.message) || error) })
