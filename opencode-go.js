@@ -269,6 +269,9 @@ export function goModelPrice(modelId) {
     input: row.input,
     output: typeof row.output === 'number' ? row.output : 0,
     cacheRead: typeof row.cacheRead === 'number' ? row.cacheRead : null,
+    cacheWrite5m: typeof row.cacheWrite5m === 'number' ? row.cacheWrite5m : null,
+    cacheWrite12h: typeof row.cacheWrite12h === 'number' ? row.cacheWrite12h : null,
+    overrides: Array.isArray(row.overrides) ? row.overrides : null,
     peakFactor: typeof row.peakFactor === 'number' ? row.peakFactor : null,
     peak: goPeakRule(modelId),
     free: row.free === true,
@@ -283,26 +286,68 @@ export function goModelPrice(modelId) {
  * （跟 tokens 同结构，是子集），这部分额外补 (factor-1) 倍的价钱。
  * 不传就等于按平价算（老口径）。
  */
-export function goUsageUSD(modelId, tokens, peakTokens) {
+/**
+ * 按上下文长度挑单价档位（2.7.25）。
+ *
+ * 官方 detail=1 里，超过某个上下文长度会整档换价（gpt-6-luna >272k、haiku >100k 等）。
+ * 必须**按每次调用**判档 —— 拿窗口内聚合的 token 套一个价会错得很离谱。
+ */
+export function goPriceTier(modelId, contextTokens) {
+  const price = goModelPrice(modelId)
+  if (price === null) return null
+  let tier = {
+    input: price.input,
+    output: price.output,
+    cacheRead: price.cacheRead,
+    cacheWrite5m: price.cacheWrite5m,
+    gt: null,
+  }
+  const ctx = Number(contextTokens)
+  if (Array.isArray(price.overrides) && Number.isFinite(ctx)) {
+    for (const o of price.overrides) {
+      if (!o || typeof o.gt !== 'number') continue
+      if (ctx <= o.gt) continue
+      tier = {
+        input: typeof o.input === 'number' ? o.input : tier.input,
+        output: typeof o.output === 'number' ? o.output : tier.output,
+        cacheRead: typeof o.cacheRead === 'number' ? o.cacheRead : tier.cacheRead,
+        cacheWrite5m: typeof o.cacheWrite5m === 'number' ? o.cacheWrite5m : tier.cacheWrite5m,
+        gt: o.gt,
+      }
+    }
+  }
+  return tier
+}
+
+/**
+ * 按官方单价把 token 折成美元 —— 这是「用掉多少额度」的口径。
+ *
+ * 2.7.25：四段都算（输入 / 输出 / 缓存命中 / 缓存写入），并按 contextTokens 选长上下文档。
+ * 不传 contextTokens 时按基础档（老调用方兼容）。
+ * peakTokens 传落在峰时段里的子集，这部分额外补 (factor−1) 倍。
+ */
+export function goUsageUSD(modelId, tokens, peakTokens, contextTokens) {
   const price = goModelPrice(modelId)
   if (price === null || price.free === true) return null
   if (!tokens || typeof tokens !== 'object') return null
+  const tier = goPriceTier(modelId, contextTokens)
+  if (tier === null || typeof tier.input !== 'number') return null
   const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
-  const cachePrice = price.cacheRead === null ? price.input : price.cacheRead
-
+  const cachePrice = tier.cacheRead === null || tier.cacheRead === undefined ? tier.input : tier.cacheRead
+  const writePrice = typeof tier.cacheWrite5m === 'number' ? tier.cacheWrite5m : 0
   const cacheRead = num(tokens.cacheReadTokens)
+  const cacheWrite = num(tokens.cacheWriteTokens)
   const input = num(tokens.inputTokens)
   const output = num(tokens.outputTokens)
-  const usdOf = (i, o, c) => (i * price.input + c * cachePrice + o * price.output) / 1e6
-  let usd = usdOf(input, output, cacheRead)
-
+  const usdOf = (i, o, c, w) => (i * tier.input + o * tier.output + c * cachePrice + w * writePrice) / 1e6
+  let usd = usdOf(input, output, cacheRead, cacheWrite)
   const factor = price.peak && typeof price.peak.factor === 'number' ? price.peak.factor : null
   if (factor !== null && factor > 1 && peakTokens && typeof peakTokens === 'object') {
-    // 峰时 token 必须是总量的子集：越界按总量钳，别把同一批 token 算两遍以上
     const pIn = Math.min(num(peakTokens.inputTokens), input)
     const pOut = Math.min(num(peakTokens.outputTokens), output)
     const pCache = Math.min(num(peakTokens.cacheReadTokens), cacheRead)
-    usd += usdOf(pIn, pOut, pCache) * (factor - 1)
+    const pWrite = Math.min(num(peakTokens.cacheWriteTokens), cacheWrite)
+    usd += usdOf(pIn, pOut, pCache, pWrite) * (factor - 1)
   }
   return Number(usd.toFixed(6))
 }
@@ -357,6 +402,42 @@ let liveCache = null
  * 把端点返回的 data[] 解析成与快照同构的表。
  *  sanity：至少 10 个模型、额度都是正数且 < 100000 —— 越界当解析失败。
  */
+/**
+ * 解析长上下文档位（2.7.25）。
+ *
+ * 官方 detail=1 的 cost.text 里，input / output 各自挂 overrides，
+ * 形状都是 `{ when: { context: { gt: 272000 } }, price, cache? }`。
+ * 两个数组的阈值通常一致，按 gt 合并成「上下文超过 X 时的整套单价」。
+ */
+function parseGoOverrides(cost) {
+  const rows = new Map()
+  const eat = (list, kind) => {
+    if (!Array.isArray(list)) return
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const gt = item.when && item.when.context && typeof item.when.context.gt === 'number' ? item.when.context.gt : null
+      if (gt === null) continue
+      const row = rows.get(gt) || { gt }
+      if (kind === 'input') {
+        if (typeof item.price === 'number') row.input = item.price
+        if (item.cache && typeof item.cache.read === 'number') row.cacheRead = item.cache.read
+        if (item.cache && item.cache.write !== undefined) {
+          const w = item.cache.write
+          row.cacheWrite5m = typeof w === 'number' ? w : w && typeof w['30m'] === 'number' ? w['30m'] : null
+          row.cacheWrite12h = w && typeof w['12h'] === 'number' ? w['12h'] : null
+        }
+      } else if (typeof item.price === 'number') {
+        row.output = item.price
+      }
+      rows.set(gt, row)
+    }
+  }
+  if (cost && cost.input) eat(cost.input.overrides, 'input')
+  if (cost && cost.output) eat(cost.output.overrides, 'output')
+  const out = [...rows.values()].sort((a, b) => a.gt - b.gt)
+  return out.length === 0 ? null : out
+}
+
 function extractLive(json) {
   const list = json && Array.isArray(json.data) ? json.data : null
   if (list === null || list.length < 10) return null
@@ -370,6 +451,14 @@ function extractLive(json) {
     const output = cost.output && typeof cost.output.price === 'number' ? cost.output.price : 0
     const cacheRead =
       cost.input && cost.input.cache && typeof cost.input.cache.read === 'number' ? cost.input.cache.read : null
+    // 缓存写入价（2.7.25）：有的模型直接给数字，有的给 { 30m, 12h }
+    const writeRaw = cost.input && cost.input.cache ? cost.input.cache.write : undefined
+    const cacheWrite5m =
+      typeof writeRaw === 'number' ? writeRaw : writeRaw && typeof writeRaw['30m'] === 'number' ? writeRaw['30m'] : null
+    const cacheWrite12h =
+      writeRaw && typeof writeRaw['12h'] === 'number' ? writeRaw['12h'] : null
+    // 长上下文价（2.7.25）：cost.text.input.overrides / output.overrides，按上下文阈值切换
+    const overrides = parseGoOverrides(cost)
     // 分时倍率（2.7.9）：官方把它挂在 cost.multipliers（cost.text 的兄弟节点，
     // 不是 cost.text 里面）—— 拿错层级就永远解析出 null、静默按 1× 算。
     const peak = parseGoMultipliers(row.cost && row.cost.multipliers)
@@ -382,7 +471,7 @@ function extractLive(json) {
         if (typeof v === 'number' && v > 0 && v < 100000) limits[key] = v
       }
       if (limits.go !== undefined) {
-        models[id] = { limits, input, output, cacheRead, peakFactor, peak, name: typeof row.name === 'string' ? row.name : null }
+        models[id] = { limits, input, output, cacheRead, cacheWrite5m, cacheWrite12h, overrides, peakFactor, peak, name: typeof row.name === 'string' ? row.name : null }
         withLimits += 1
         continue
       }
@@ -392,7 +481,7 @@ function extractLive(json) {
       models[id] = { free: true, input: 0, output: 0, name: typeof row.name === 'string' ? row.name : null }
     } else if (input !== null) {
       // 有价但没额度信息：只记价，额度当未知（界面标「官方表没给额度」）
-      models[id] = { limits: null, input, output, cacheRead, peakFactor, peak, name: typeof row.name === 'string' ? row.name : null }
+      models[id] = { limits: null, input, output, cacheRead, cacheWrite5m, cacheWrite12h, overrides, peakFactor, peak, name: typeof row.name === 'string' ? row.name : null }
     }
   }
   if (withLimits < 10) return null
@@ -409,14 +498,23 @@ export async function fetchGoModels({ force = false } = {}) {
     return { ...liveCache.value, cached: true }
   }
   let json
-  try {
-    const response = await fetch(MODELS_URL, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(LIVE_TIMEOUT_MS),
-    })
-    if (!response.ok) throw new Error('HTTP ' + response.status)
-    json = await response.json()
-  } catch (error) {
+  let lastError = null
+  // detail=1 才带长上下文档位与缓存写入价（2.7.25）；拿不到再退回基础端点
+  for (const url of [MODELS_URL + (MODELS_URL.includes('?') ? '&detail=1' : '?detail=1'), MODELS_URL]) {
+    try {
+      const response = await fetch(url, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(LIVE_TIMEOUT_MS),
+      })
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      json = await response.json()
+      if (json) break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!json) {
+    const error = lastError
     const stale = liveCache !== null ? { ...liveCache.value, cached: true, stale: true } : null
     return {
       ok: false,

@@ -2217,6 +2217,9 @@ export async function collectUsage(ctx, options) {
           offPeak: { input: 0, output: 0, cacheRead: 0 },
           // OpenCode Go 的分时倍率桶（2.7.9）—— 跟原厂分时价是两套口径，单独记
           goPeak: { input: 0, output: 0, cacheRead: 0 },
+          // 逐调用累计的官方美元（2.7.25）：长上下文档要按每次调用判，聚合后套价会错
+          goUSD: 0,
+          goPricedCalls: 0,
         }
         sources.set(key, bucket)
       }
@@ -2238,10 +2241,28 @@ export async function collectUsage(ctx, options) {
        * 跟 DeepSeek 原厂峰谷价完全无关，所以单独判一遍、单独记一桶。
        * 只给这条线路记，别的线路不白跑这个判断。
        */
-      if (bucket.provider === 'opencode-go' && isGoPeakAt(row.model, row.at)) {
+      const goHitPeak = bucket.provider === 'opencode-go' && isGoPeakAt(row.model, row.at)
+      if (goHitPeak) {
         bucket.goPeak.input += row.input
         bucket.goPeak.output += row.output
         bucket.goPeak.cacheRead += row.cacheRead
+      }
+      if (bucket.provider === 'opencode-go') {
+        // 上下文长度按「输入 + 缓存命中 + 缓存写入」估（官方档位就是这么判的）
+        const contextTokens = row.input + row.cacheRead + (row.cacheWrite || 0)
+        const peakSubset = goHitPeak
+          ? { inputTokens: row.input, outputTokens: row.output, cacheReadTokens: row.cacheRead, cacheWriteTokens: row.cacheWrite }
+          : null
+        const usdRow = goUsageUSD(
+          row.model,
+          { inputTokens: row.input, outputTokens: row.output, cacheReadTokens: row.cacheRead, cacheWriteTokens: row.cacheWrite },
+          peakSubset,
+          contextTokens,
+        )
+        if (usdRow !== null) {
+          bucket.goUSD += usdRow
+          bucket.goPricedCalls += 1
+        }
       }
     }
   }
@@ -2474,11 +2495,16 @@ export async function collectUsage(ctx, options) {
     for (const { scanned } of ordered) {
       for (const row of scanned.rows || []) {
         if (row.provider !== 'opencode-go') continue
-        const tokens = { inputTokens: row.input, outputTokens: row.output, cacheReadTokens: row.cacheRead }
+        const tokens = {
+          inputTokens: row.input,
+          outputTokens: row.output,
+          cacheReadTokens: row.cacheRead,
+          cacheWriteTokens: row.cacheWrite,
+        }
         const peak = isGoPeakAt(row.model, row.at)
-          ? { inputTokens: row.input, outputTokens: row.output, cacheReadTokens: row.cacheRead }
+          ? { inputTokens: row.input, outputTokens: row.output, cacheReadTokens: row.cacheRead, cacheWriteTokens: row.cacheWrite }
           : null
-        const usd = goUsageUSD(row.model, tokens, peak)
+        const usd = goUsageUSD(row.model, tokens, peak, row.input + row.cacheRead + (row.cacheWrite || 0))
         if (usd === null) continue
         for (const s of spans) {
           if (row.at < s.since) continue
@@ -2831,6 +2857,10 @@ export async function collectUsage(ctx, options) {
        */
       const goWorth = (() => {
         if (bucket.provider !== 'opencode-go') return null
+        // 逐调用累计过就用它（2.7.25：含长上下文档与缓存写入价）
+        if (bucket.goUSD > 0) {
+          return { usd: Number(bucket.goUSD.toFixed(6)), table: goModelPrice(bucket.model) }
+        }
         const totals = { inputTokens: bucket.input, outputTokens: bucket.output, cacheReadTokens: bucket.cacheRead }
         const peaked = goUsageUSD(bucket.model, totals, {
           inputTokens: bucket.goPeak.input,
