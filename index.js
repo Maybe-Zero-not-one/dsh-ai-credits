@@ -1575,6 +1575,14 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * 跨站来源兜底（2.7.20 注：DSH 0.3 起由宿主接管，这里只留给老版本）
+   *
+   * DSH 0.3.0-rc.1 把 `connection.requestRejection` 删了，`webServer.register`
+   * 默认 `auth: 'required'` —— 未认证的请求在到达这里之前就被宿主挡成 401，
+   * 跨站写入同样被来源检查拒掉。所以本函数在新版本上恒返回 0，是**预期行为**，
+   * 不是没生效。0.2.x 上仍然靠它。
+   */
   function foreignRejection(req) {
     try {
       const connection = ctx.get('connection')
