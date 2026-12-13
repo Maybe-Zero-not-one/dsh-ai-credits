@@ -17,7 +17,7 @@
  */
 
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { zstdDecompressSync } from 'node:zlib'
@@ -3238,6 +3238,101 @@ export async function collectUsage(ctx, options) {
     .sort((a, b) => b.monthlyCNY - a.monthlyCNY)
 
   /**
+   * 订阅按「周期」算，不按滚动 30 天（2.7.24）。
+   *
+   * 滚动 30 天会把上一个周期和这个周期混在一起 —— 续费当天看到的「等价月费」
+   * 里有一大半是上个月花的，根本推不出「这个周期用得值不值」。
+   * 这里按订阅日对齐出本周期，只用周期内的按天金额；已结束的周期留档，方便回看。
+   */
+  const periodHistory = {}
+  try {
+    const historyFile = join(home, 'ai-credits', 'period-history.json')
+    let store = { providers: {} }
+    try {
+      store = JSON.parse(readFileSync(historyFile, 'utf8').replace(/^\uFEFF/, ''))
+    } catch (error) {
+      store = { providers: {} }
+    }
+    if (!store || typeof store !== 'object' || !store.providers) store = { providers: {} }
+    let dirty = false
+    for (const w of subscriptionWorth) {
+      const subscribedAt = billing.subscribedAt(w.provider)
+      const win = subscribedAt === null ? null : monthlyWindow(subscribedAt, nowMs, null)
+      if (win === null) {
+        w.period = null
+        continue
+      }
+      const startDay = localDayKey(new Date(win.startMs))
+      const endDay = localDayKey(new Date(win.endMs - 1))
+      let costCNY = 0
+      let calls = 0
+      let tokens = 0
+      for (const d of w.byDay || []) {
+        if (d.day < startDay || d.day > endDay) continue
+        costCNY += Number(d.costCNY) || 0
+        calls += Number(d.calls) || 0
+        tokens += Number(d.tokens) || 0
+      }
+      const elapsedDays = Math.max(1, Math.ceil((Math.min(nowMs, win.endMs) - win.startMs) / 86400000))
+      w.period = {
+        start: new Date(win.startMs).toISOString().slice(0, 10),
+        end: new Date(win.endMs).toISOString().slice(0, 10),
+        elapsedDays,
+        costCNY: Number(costCNY.toFixed(2)),
+        // 周期内用量按「已过天数」折成 30 天口径，才能跟月费比
+        monthlyCNY: Number(((costCNY * 30) / elapsedDays).toFixed(2)),
+        calls,
+        tokens,
+      }
+      // 周期刚开始（不足 3 天）时，按天数外推会得到离谱的数（1 天 → 30 倍）。
+      // 这种情况不外推、不给结论，只摆实际用量。
+      if (w.period.elapsedDays < 3) {
+        w.period.monthlyCNY = null
+        w.period.ratio = null
+        w.period.verdict = null
+        w.period.note = '本周期才开始 ' + w.period.elapsedDays + ' 天，样本不足，先看实际用量'
+      } else if (w.refMin !== null && w.refMin > 0) {
+        w.period.ratio = Number((w.period.monthlyCNY / w.refMin).toFixed(2))
+        w.period.verdict = w.period.ratio >= 1 ? 'worth' : w.period.ratio >= 0.6 ? 'near' : 'light'
+      }
+      const list = Array.isArray(store.providers[w.provider]) ? store.providers[w.provider] : []
+      const key = w.period.start
+      const hit = list.find((x) => x.start === key)
+      const record = {
+        start: w.period.start,
+        end: w.period.end,
+        costCNY: w.period.costCNY,
+        monthlyCNY: w.period.monthlyCNY,
+        calls: w.period.calls,
+        tokens: w.period.tokens,
+        closed: nowMs >= win.endMs,
+      }
+      if (hit) {
+        // 同一个周期多跑几次收集：取更大的累计值，别被早期的小数覆盖回去
+        if (record.costCNY > (hit.costCNY || 0)) Object.assign(hit, record)
+        else hit.closed = record.closed
+      } else {
+        list.push(record)
+        dirty = true
+      }
+      // 更早且未标记结束的周期，时间过了就补成已结束
+      for (const x of list) {
+        if (!x.closed && x.end < w.period.start) x.closed = true
+      }
+      list.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0))
+      store.providers[w.provider] = list.slice(0, 12)
+      periodHistory[w.provider] = store.providers[w.provider].slice()
+    }
+    if (dirty || Object.keys(store.providers).length > 0) {
+      try {
+        mkdirSync(join(home, 'ai-credits'), { recursive: true })
+        writeFileSync(historyFile, JSON.stringify(store, null, 2), 'utf8')
+      } catch (error) {}
+    }
+  } catch (error) {}
+
+
+  /**
    * 组装时间轴（按会话分段）。
    *
    * 层级：一个会话可能是另一个的子会话（subagent 派生的 Task）。
@@ -3383,6 +3478,8 @@ export async function collectUsage(ctx, options) {
     byDay,
     // 「订阅划算吗」：打开了折算的订阅线路，等价月费 vs 参考月费
     subscriptionWorth,
+    // 订阅周期的历史对比（2.7.24）：provider → 最近 12 个周期
+    periodHistory,
     worthMeta: {
       windowDays: windowMeta.days,
       usdToCny: USD_TO_CNY,

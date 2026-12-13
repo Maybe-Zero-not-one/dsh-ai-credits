@@ -5034,6 +5034,28 @@ window.__ModuleLoader__.load({
        *
        * 这些都在宿主的 `subscriptionWorth` 里，没拉到就什么都不显示（不编数字）。
        */
+      /** 过往周期对比（2.7.24）：已结束的周期留档，方便回看「上个月值不值」 */
+      const periodHistoryBlock = (row) => {
+        const hist = (usage && usage.periodHistory && usage.periodHistory[row.provider]) || []
+        const closed = hist.filter((x) => x.closed === true)
+        if (closed.length === 0) return null
+        return h(
+          'div',
+          { className: 'ac-worth-plans' },
+          h('span', { className: 'ac-worth-plan' }, '过往周期（' + String(closed.length) + '）'),
+          ...closed.slice(0, 6).map((x) =>
+            h(
+              'div',
+              { className: 'ac-worth-meta', key: x.start },
+              x.start + ' ~ ' + x.end,
+              ' · ' + fmtPrice(x.costCNY, 'CNY'),
+              x.monthlyCNY === null ? '' : ' · 折月 ' + fmtPrice(x.monthlyCNY, 'CNY'),
+              ' · ' + fmtTokens(x.tokens || 0) + ' token',
+            ),
+          ),
+        )
+      }
+
       const worthDetail = (row) => {
         if (!row || typeof row !== 'object') return null
         const modelRows = Array.isArray(row.modelRows) ? row.modelRows : []
@@ -5190,6 +5212,7 @@ window.__ModuleLoader__.load({
           modelBlock,
           dayBlock,
           refBlock,
+          periodHistoryBlock(row),
         )
       }
 
@@ -6263,6 +6286,17 @@ window.__ModuleLoader__.load({
                           )
                         : null,
                     ),
+                    row.period
+                      ? h(
+                          'div',
+                          { className: 'ac-worth-meta' },
+                          '本周期 ' + row.period.start + ' ~ ' + row.period.end,
+                          ' · 用 ' + fmtPrice(row.period.costCNY, 'CNY') + ' / ' + String(row.period.elapsedDays) + ' 天',
+                          row.period.monthlyCNY === null
+                            ? '（周期刚开始，样本不足，不外推）'
+                            : ' · 折月 ' + fmtPrice(row.period.monthlyCNY, 'CNY') + (row.period.ratio === null ? '' : '（' + row.period.ratio.toFixed(2) + '×）'),
+                        )
+                      : null,
                     worthOpen ? worthDetail(row) : null,
                   )
                 }),
