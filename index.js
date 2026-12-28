@@ -31,7 +31,9 @@ import { fetchGoModels, searchGoModels, OPENCODE_GO_TIERS, OPENCODE_GO_SNAPSHOT_
 import { cnTierById } from './cn-tiers.js'
 import { collectOfficialUsage, resolveKeyMap, importOfficialFiles } from './official-usage.js'
 
-export const inject = ['webServer', 'timer']
+// 0.4.0-alpha.2 起 timer 服务键迁到 std:timer（旧版只有 timer）。本插件只用两个定时器，
+// 直接用全局 setTimeout / setInterval 并由 ctx.effect 负责清理，不依赖任一版本的 timer 服务。
+export const inject = ['webServer']
 
 const CFG_DIR = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(CFG_DIR, 'ai-credits')
@@ -2319,22 +2321,26 @@ export function apply(ctx, config) {
   )
 
   // 启动后如果错过了今天的巡检，补一遍（带联网发现）；否则只要价格 / 订阅页过期就先核对
-  ctx.effect(() =>
-    ctx.timeout(() => {
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
       const state = loadState()
       if (dueForDaily(state)) kick('启动补检', { search: dailySearch })
       else if (catalogDue(state)) kick('价格补检', { pricesOnly: true })
-    }, 4000),
-  )
+    }, 4000)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+    return () => clearTimeout(timer)
+  })
 
   // 每 10 分钟看一眼是不是到了今天的点；没到就什么都不做
-  ctx.effect(() =>
-    ctx.interval(() => {
+  ctx.effect(() => {
+    const timer = setInterval(() => {
       const state = loadState()
       if (dueForDaily(state)) kick('每日巡检', { search: dailySearch })
       else if (catalogDue(state)) kick('价格补检', { pricesOnly: true })
-    }, 10 * 60 * 1000),
-  )
+    }, 10 * 60 * 1000)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+    return () => clearInterval(timer)
+  })
 
   // 兜底：万一 timer 服务没有，至少别让页面空着 —— 首次打开时读到的还是种子清单
   try {
